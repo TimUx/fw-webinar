@@ -226,6 +226,10 @@ Design basiert auf: https://github.com/TimUx/fw-fragenkatalog
 
 ## Changelog
 
+### Version 1.7.3 (2026)
+- express 5.3.0, express-rate-limit 8.7.4, dotenv 18.0.10 (Major-Update), jszip 3.10.2
+- piper-tts 1.9.0 im TTS-Service
+
 ### Version 1.7.2 (2026)
 - Sicherheitslücken in Abhängigkeiten behoben (u. a. proxy-addr, body-parser, follow-redirects, multer), nodemailer 10.5.0
 - TipTap-Pakete auf 3.34.0 und esbuild auf 0.28.2 aktualisiert, Browser-Bundle neu gebaut
