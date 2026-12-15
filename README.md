@@ -226,6 +226,10 @@ Design basiert auf: https://github.com/TimUx/fw-fragenkatalog
 
 ## Changelog
 
+### Version 1.7.4 (2026)
+- TipTap-Pakete auf 3.35.2 aktualisiert, Browser-Bundle neu gebaut
+- axios 1.22.0, piper-tts 1.9.1 im TTS-Service
+
 ### Version 1.7.3 (2026)
 - express 5.3.0, express-rate-limit 8.7.4, dotenv 18.0.10 (Major-Update), jszip 3.10.2
 - piper-tts 1.9.0 im TTS-Service
