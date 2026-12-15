@@ -17024,6 +17024,18 @@ ${indentedChild}`;
       })];
     }
   });
+  function createAndroidDeletePlugin() {
+    return new Plugin({
+      key: new PluginKey("androidDelete"),
+      props: { handleDOMEvents: { input(view, event) {
+        if (!isAndroid() || event.inputType !== "deleteContentBackward") return false;
+        const { domObserver } = view;
+        domObserver.forceFlush();
+        domObserver.flush();
+        return false;
+      } } }
+    });
+  }
   function isWholeDocumentSelected(state) {
     const { empty: empty2, from: from2, to } = state.selection;
     if (empty2) return false;
@@ -17087,7 +17099,7 @@ ${indentedChild}`;
       return pcKeymap;
     },
     addProseMirrorPlugins() {
-      return [new Plugin({
+      return [createAndroidDeletePlugin(), new Plugin({
         key: new PluginKey("clearDocument"),
         appendTransaction: (transactions, oldState, newState) => {
           if (transactions.some((tr3) => tr3.getMeta("composition"))) return;
@@ -17982,8 +17994,10 @@ img.ProseMirror-separator {
           let matchStart = start + match[0].lastIndexOf(match[1]);
           if (matchStart > end) matchStart = end;
           else end = matchStart + match[1].length;
-          const lastChar = match[0][match[0].length - 1];
-          tr2.insertText(lastChar, start + match[0].length - 1);
+          if (range.to - range.from < match[0].length) {
+            const lastChar = match[0][match[0].length - 1];
+            tr2.insertText(lastChar, start + match[0].length - 1);
+          }
           tr2.replaceWith(matchStart, end, newNode);
         } else if (match[0]) {
           const insertionStart = config.type.isInline ? start : start - 1;
@@ -21618,6 +21632,12 @@ ${prefix}
     }
   });
   var ORDERED_LIST_ITEM_REGEX = new RegExp(`^(\\s*)(${ORDERED_LIST_MARKER_PATTERN})([.)])\\s+(.*)$`);
+  function matchOrderedListItemLine(line) {
+    const match = line.match(ORDERED_LIST_ITEM_REGEX);
+    if (!match) return;
+    const [, , marker] = match;
+    if (/^\d+$/.test(marker) || detectMarkerType(marker)) return match;
+  }
   var INDENTED_LINE_REGEX = /^\s/;
   var PARAGRAPH_INTERRUPTERS = {
     heading: /^#{1,6}(?:\s|$)/,
@@ -21627,7 +21647,7 @@ ${prefix}
     thematicBreak: /^(?:(?:-[ \t]*){3,}|(?:_[ \t]*){3,}|(?:\*[ \t]*){3,})$/
   };
   function isOrderedListMarkerLine(line) {
-    return ORDERED_LIST_ITEM_REGEX.test(line.trimStart());
+    return matchOrderedListItemLine(line.trimStart()) !== void 0;
   }
   function isBlockContentLine(line) {
     const trimmedLine = line.trimStart();
@@ -21668,7 +21688,7 @@ ${prefix}
     let consumed = 0;
     while (currentLineIndex < lines.length) {
       const line = lines[currentLineIndex];
-      const match = line.match(ORDERED_LIST_ITEM_REGEX);
+      const match = matchOrderedListItemLine(line);
       if (!match) break;
       const [, indent, marker, _separator, content] = match;
       const indentLevel = indent.length;
@@ -21681,7 +21701,7 @@ ${prefix}
       let sawBlankLine = false;
       while (nextLineIndex < lines.length) {
         const nextLine = lines[nextLineIndex];
-        if (nextLine.match(ORDERED_LIST_ITEM_REGEX)) break;
+        if (matchOrderedListItemLine(nextLine)) break;
         if (nextLine.trim() === "") {
           itemLines.push(nextLine);
           itemContentLines.push("");
@@ -21828,8 +21848,7 @@ ${prefix}
   }
   function collectOrderedListItemsFromSource(source) {
     const firstLineEnd = source.indexOf("\n");
-    const firstLine = firstLineEnd === -1 ? source : source.slice(0, firstLineEnd);
-    if (!ORDERED_LIST_ITEM_REGEX.test(firstLine)) return [
+    if (!matchOrderedListItemLine(firstLineEnd === -1 ? source : source.slice(0, firstLineEnd))) return [
       [],
       0,
       []
