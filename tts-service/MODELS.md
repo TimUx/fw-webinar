@@ -21,10 +21,10 @@ If automatic download fails (e.g., due to firewall restrictions or no internet a
 docker exec -it webinar-tts bash
 
 # Download medium quality model (required)
-python3 -c "from piper.download import ensure_voice_exists, get_voices; voices=get_voices('/app/models'); ensure_voice_exists('de_DE-thorsten-medium', ['/app/models'], '/app/models', voices)"
+python3 -m piper_tts.download_voices --download-dir /app/models de_DE-thorsten-medium
 
 # Download high quality model (optional)
-python3 -c "from piper.download import ensure_voice_exists, get_voices; voices=get_voices('/app/models'); ensure_voice_exists('de_DE-thorsten-high', ['/app/models'], '/app/models', voices)"
+python3 -m piper_tts.download_voices --download-dir /app/models de_DE-thorsten-high
 ```
 
 ### Option 2: Download from HuggingFace directly
