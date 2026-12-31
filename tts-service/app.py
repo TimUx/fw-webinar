@@ -5,11 +5,13 @@ Provides text-to-speech synthesis using Piper TTS (https://github.com/rhasspy/pi
 """
 import os
 import hashlib
-import subprocess
+import tempfile
 import wave
 import threading
+from pathlib import Path
 from flask import Flask, request, jsonify, send_file
-from piper import PiperVoice
+from piper_tts import PiperVoice
+from piper_tts.download_voices import download_voice
 
 app = Flask(__name__)
 
@@ -43,20 +45,9 @@ def download_model(quality='medium'):
     model_name = f'de_DE-thorsten-{quality}'
     
     try:
-        print(f"Downloading {quality} quality model using piper.download...")
+        print(f"Downloading {quality} quality model using piper_tts.download_voices...")
         
-        from piper.download import ensure_voice_exists, get_voices
-        
-        # Get voice information
-        voices_info = get_voices(MODELS_DIR)
-        
-        # Download the voice
-        ensure_voice_exists(
-            name=model_name,
-            data_dirs=[MODELS_DIR],
-            download_dir=MODELS_DIR,
-            voices_info=voices_info
-        )
+        download_voice(model_name, Path(MODELS_DIR))
         
         print(f"Successfully downloaded {model_name}")
         return True
@@ -144,9 +135,6 @@ def get_voice(quality='medium'):
 def check_piper_installation():
     """Check if Piper is installed and models are available"""
     try:
-        # Check if piper module is available
-        import piper
-        
         # Check if models exist or can be downloaded
         medium_model = get_model_path('medium')
         medium_config = medium_model + '.json'
@@ -155,9 +143,6 @@ def check_piper_installation():
         models_exist = os.path.exists(medium_model) and os.path.exists(medium_config)
         
         return models_exist
-    except ImportError:
-        print("Error: piper-tts package not installed")
-        return False
     except Exception as e:
         print(f"Error checking Piper installation: {e}")
         return False
@@ -171,6 +156,22 @@ def get_cache_filename(text, quality=TTS_QUALITY):
     cache_key = f"{text}_{quality}_piper"
     hash_obj = hashlib.md5(cache_key.encode('utf-8'))
     return os.path.join(CACHE_DIR, f"{hash_obj.hexdigest()}.wav")
+
+def write_audio(voice, text, cache_file):
+    """
+    Synthesize text into cache_file.
+    Writes to a temporary file first, so that a failed synthesis never leaves
+    a broken file behind that would be served from the cache later.
+    """
+    fd, temp_file = tempfile.mkstemp(suffix='.tmp', dir=CACHE_DIR)
+    os.close(fd)
+    try:
+        with wave.open(temp_file, 'wb') as wav_file:
+            voice.synthesize_wav(text, wav_file)
+        os.replace(temp_file, cache_file)
+    except BaseException:
+        os.unlink(temp_file)
+        raise
 
 @app.route('/health', methods=['GET'])
 def health():
@@ -224,7 +225,8 @@ def synthesize():
     # Check if we have cached version
     cache_file = get_cache_filename(text, quality)
     
-    if os.path.exists(cache_file):
+    # Empty files are leftovers of failed syntheses in older versions
+    if os.path.exists(cache_file) and os.path.getsize(cache_file) > 0:
         print(f"Serving cached audio for text: {text[:50]}... (quality: {quality})")
         return send_file(cache_file, mimetype='audio/wav')
     
@@ -246,8 +248,7 @@ def synthesize():
                 return jsonify({'error': f'Modell konnte nicht geladen werden: {quality}'}), 500
         
         # Generate speech using Piper Python API
-        with wave.open(cache_file, 'wb') as wav_file:
-            voice.synthesize(text, wav_file)
+        write_audio(voice, text, cache_file)
         
         if not os.path.exists(cache_file):
             return jsonify({'error': 'Audio-Datei wurde nicht generiert'}), 500
@@ -306,7 +307,7 @@ if __name__ == '__main__':
     
     # Check if piper-tts is installed
     try:
-        import piper
+        import piper_tts
         try:
             from importlib.metadata import version
             piper_version = version('piper-tts')
@@ -326,7 +327,7 @@ if __name__ == '__main__':
         print("⚠ WARNING: Piper TTS models could not be downloaded automatically.")
         print("  Models will be downloaded on first request if internet access is available.")
         print("  Or download models manually using:")
-        print("  python3 -c \"from piper.download import ensure_voice_exists, get_voices; voices=get_voices('/app/models'); ensure_voice_exists('de_DE-thorsten-medium', ['/app/models'], '/app/models', voices)\"")
+        print("  python3 -m piper_tts.download_voices --download-dir /app/models de_DE-thorsten-medium")
         print("\n  Service will attempt to download models on first request.")
     
     # Start Flask server
