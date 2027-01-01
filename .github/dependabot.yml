@@ -5,6 +5,12 @@ updates:
     schedule:
       interval: "daily"
     open-pull-requests-limit: 5
+    # TipTap packages depend on each other's exact version. The PR still needs
+    # the rebuilt browser bundle (npm run build:tiptap) before CI passes.
+    groups:
+      tiptap:
+        patterns:
+          - "@tiptap/*"
     pull-request-branch-name:
       separator: "/"
 
