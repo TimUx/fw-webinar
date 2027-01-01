@@ -1,0 +1,33 @@
+/* Slides without picture. Sizes depend on the width of the slide, so editor and player look the same. */
+.slide-frame { container-type: inline-size; background: #fff; color: #1b1f23; overflow: auto; color-scheme: light; }
+.slide-text { min-height: 100%; padding: 5cqw 6cqw; font-size: clamp(16px, 2.5cqw, 34px); line-height: 1.4; overflow-wrap: break-word; }
+.slide-text > :first-child { margin-top: 0; }
+.slide-text > :last-child { margin-bottom: 0; }
+.slide-text p { margin: 0 0 .7em; min-height: 1.4em; }
+.slide-text :is(h1, h2, h3, h4, h5) { margin: 0 0 .5em; line-height: 1.12; }
+.slide-text h1 { font-size: 2em; }
+.slide-text h2 { font-size: 1.6em; }
+.slide-text h3 { font-size: 1.25em; }
+.slide-text :is(h4, h5) { font-size: 1.05em; }
+.slide-text :is(ul, ol) { margin: 0 0 .7em; padding-left: 1.4em; }
+.slide-text li p { margin-bottom: .25em; }
+.slide-text li::marker { color: #b3261e; }
+.slide-text blockquote { margin: 0 0 .7em; padding: .5em 1em; background: #f0f1f2; }
+.slide-text a { color: #b3261e; }
+.slide-text img { height: auto; }
+.slide-text .img-small { max-width: 25%; }
+.slide-text .img-medium { max-width: 50%; }
+.slide-text .img-large { max-width: 75%; }
+.slide-text .img-full { max-width: 100%; }
+.slide-text table { border-collapse: collapse; width: 100%; margin: 0 0 .7em; }
+.slide-text :is(td, th) { border: 1px solid #c4c9ce; padding: .35em .6em; text-align: left; vertical-align: top; }
+.slide-text th { background: #eceef0; }
+.slide-text :is(td, th) p { margin: 0; }
+.slide-text :is(.two-column-block, .three-column-block) { display: grid; gap: 4cqw; grid-template-columns: 1fr 1fr; }
+.slide-text .three-column-block { grid-template-columns: repeat(3, 1fr); }
+.slide-text .column { min-width: 0; }
+.slide-text .hero-block { padding: 6cqw 0; text-align: center; }
+.slide-text .hero-subtitle { font-size: 1.2em; color: #555d64; }
+@container (max-width: 520px) {
+  .slide-text :is(.two-column-block, .three-column-block) { grid-template-columns: 1fr; }
+}

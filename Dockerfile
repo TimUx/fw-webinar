@@ -1,37 +1,44 @@
+FROM node:26-slim AS frontend
+
+WORKDIR /app
+COPY package*.json ./
+RUN npm ci --no-audit --no-fund
+COPY tsconfig.json ./
+COPY shared ./shared
+COPY frontend ./frontend
+RUN npm run build
+
+
 FROM node:26-slim
 
 WORKDIR /app
 
-# Install dependencies for LibreOffice and PDF conversion
-# - libreoffice: for PPTX to PDF conversion
-# - poppler-utils: for PDF to image conversion (pdftoppm)
-# - fonts-dejavu, fonts-liberation: for proper text rendering
-# - wget, curl: for health checks and API communication
+# - libreoffice-impress: converts PPTX to PDF
+# - poppler-utils: converts PDF pages to pictures (pdftoppm)
+# - fonts: Carlito and Caladea have the same widths as Calibri and Cambria
+# - wget: for the health check
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    libreoffice \
     libreoffice-impress \
     poppler-utils \
     fonts-dejavu \
     fonts-liberation \
+    fonts-crosextra-carlito \
+    fonts-crosextra-caladea \
     wget \
-    curl \
     && rm -rf /var/lib/apt/lists/*
 
-# Copy package files
 COPY package*.json ./
+RUN npm ci --omit=dev --no-audit --no-fund && npm cache clean --force
 
-# Install dependencies
-RUN npm ci --omit=dev
-
-# Copy application files
+# Node.js executes TypeScript directly, only the frontend needs a build
+COPY shared ./shared
 COPY backend ./backend
-COPY public ./public
+COPY --from=frontend /app/frontend/dist ./frontend/dist
 
-# Create directories
-RUN mkdir -p /app/data /app/uploads /app/slides /app/assets
+RUN mkdir -p /app/data /app/uploads /app/assets
 
-# Expose port
+ENV NODE_ENV=production
 EXPOSE 3000
 
-# Start application directly with node (not npm) to properly handle SIGTERM
-CMD ["node", "backend/server.js"]
+# Without npm, so that SIGTERM reaches the server
+CMD ["node", "backend/server.ts"]

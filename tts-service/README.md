@@ -8,9 +8,14 @@ Erzeugt die deutsche Sprachausgabe (Stimme "Thorsten") für die Webinar-Plattfor
 | --- | --- |
 | `POST /synthesize` | `{"text": "...", "quality": "high", "live": true}` liefert MP3. Mit `live` kommt sofort die mittlere Qualität, falls die gewünschte noch nicht vorbereitet ist. |
 | `POST /pregenerate` | `{"texts": ["...", "..."]}` erzeugt Ton im Hintergrund |
+| `POST /cues` | `{"text": "...", "audioId": "..."}` liefert die Untertitel zu einer Datei. `audioId` steht im Header `X-Audio-Id` von `/synthesize`. |
+| `POST /status` | `{"texts": ["..."]}` liefert, wie viele Texte vorbereitet sind |
+| `GET /dictionary` | Eingebautes Aussprache-Wörterbuch |
 | `GET /health` | Zustand des Dienstes |
 | `GET /cache/stats` | Anzahl und Größe der gespeicherten Dateien |
 | `POST /cache/clear` | Gespeicherte Dateien löschen |
+
+Alle `POST`-Anfragen mit Text nehmen zusätzlich `"dictionary": {"GW-L": "Gerätewagen Logistik"}` an. Das ergänzt das eingebaute Wörterbuch.
 
 ## Umgebungsvariablen
 

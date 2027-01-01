@@ -4,12 +4,11 @@ node_modules/
 npm-debug.log*
 .DS_Store
 Thumbs.db
-data/*.json
+frontend/dist/
+data/*
 uploads/*
-slides/*
 assets/*
 !uploads/.gitkeep
-!slides/.gitkeep
 !data/.gitkeep
 !assets/.gitkeep
 *.backup
