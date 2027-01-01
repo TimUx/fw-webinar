@@ -1,6 +1,7 @@
 const fs = require('fs').promises;
 const path = require('path');
 const { spawnAsync } = require('./process');
+const { convertPDFToImages } = require('./pdf-images');
 
 /**
  * Check if LibreOffice is available in the system
@@ -27,6 +28,7 @@ async function isLibreOfficeAvailable() {
  * @returns {Promise<Array>} Array of image metadata
  */
 async function convertPPTXToImages(pptxPath, outputDir) {
+  let tempDir;
   try {
     // Create output directory
     await fs.mkdir(outputDir, { recursive: true });
@@ -35,11 +37,9 @@ async function convertPPTXToImages(pptxPath, outputDir) {
     console.log(`Output directory: ${outputDir}`);
     
     // Create a temporary directory for LibreOffice conversion
-    const tempDir = path.join(outputDir, '.tmp');
-    await fs.mkdir(tempDir, { recursive: true });
+    tempDir = await fs.mkdtemp(path.join(outputDir, '.tmp-'));
     
     // Convert PPTX to PDF first (more reliable and maintains formatting)
-    const pdfPath = path.join(tempDir, 'presentation.pdf');
     console.log('Step 1: Converting PPTX to PDF with high quality settings...');
     
     // Use LibreOffice with optimized settings for quality and formatting preservation
@@ -70,59 +70,18 @@ async function convertPPTXToImages(pptxPath, outputDir) {
     
     // Convert PDF to images using pdftoppm with FullHD-optimized settings
     console.log('Step 2: Converting PDF to FullHD images (1920x1080)...');
-    const outputPrefix = path.join(outputDir, 'slide-');
-    
     // Calculate DPI for FullHD output
     // Standard presentation is 10 inches wide, so for 1920px we need ~192 DPI
     // We use 200 DPI for good quality while maintaining reasonable file sizes
     // This produces images close to 1920x1080 depending on slide aspect ratio
-    await spawnAsync('pdftoppm', [
-      '-png',
-      '-r', '200',  // 200 DPI for FullHD-like resolution (~1920px width for 10" slides)
-      actualPdfPath,
-      outputPrefix
-    ], { timeout: 120000 });
-    
-    // Clean up temp directory
-    await fs.rm(tempDir, { recursive: true, force: true });
-    
-    // Find generated images
-    const files = await fs.readdir(outputDir);
-    const imageFiles = files
-      .filter(f => f.startsWith('slide-') && f.endsWith('.png'))
-      .sort((a, b) => {
-        // Extract numbers from filenames for proper sorting
-        const numA = parseInt(a.match(/slide-(\d+)/)?.[1] || '0');
-        const numB = parseInt(b.match(/slide-(\d+)/)?.[1] || '0');
-        return numA - numB;
-      });
-    
-    console.log(`Generated ${imageFiles.length} slide images`);
-    
-    // Rename files to have consistent naming (001, 002, etc.)
-    const screenshots = [];
-    for (let i = 0; i < imageFiles.length; i++) {
-      const oldPath = path.join(outputDir, imageFiles[i]);
-      const newFilename = `slide-${String(i + 1).padStart(3, '0')}.png`;
-      const newPath = path.join(outputDir, newFilename);
-      
-      if (oldPath !== newPath) {
-        await fs.rename(oldPath, newPath);
-      }
-      
-      screenshots.push({
-        path: newPath,
-        filename: newFilename,
-        slideNumber: i + 1
-      });
-      
-      console.log(`Captured slide ${i + 1}/${imageFiles.length}`);
-    }
-    
-    return screenshots;
+    const images = await convertPDFToImages(actualPdfPath, outputDir, 'slide', ['-r', '200']);
+    console.log(`Generated ${images.length} slide images`);
+    return images;
   } catch (error) {
     console.error('Error converting PPTX with LibreOffice:', error);
     throw error;
+  } finally {
+    if (tempDir) await fs.rm(tempDir, { recursive: true, force: true });
   }
 }
 

@@ -25,9 +25,14 @@ function spawnAsync(command, args, options = {}) {
       });
     }
     
-    child.on('error', reject);
+    let timer;
+    child.on('error', error => {
+      clearTimeout(timer);
+      reject(error);
+    });
     
     child.on('close', (code) => {
+      clearTimeout(timer);
       if (code === 0) {
         resolve({ stdout, stderr });
       } else {
@@ -41,7 +46,7 @@ function spawnAsync(command, args, options = {}) {
     
     // Handle timeout
     if (options.timeout) {
-      setTimeout(() => {
+      timer = setTimeout(() => {
         child.kill();
         reject(new Error('Command timeout'));
       }, options.timeout);

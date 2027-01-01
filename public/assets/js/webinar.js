@@ -6,8 +6,6 @@ let currentSlideIndex = 0;
 let currentQuestionIndex = 0;
 let userAnswers = [];
 let ttsService = null; // Piper TTS Service instance
-let speechRate = 1.0;
-let speechErrorCount = 0;
 let narrationComplete = false;
 let slideMinimumTimePassed = false;
 let isMuted = false;
@@ -73,6 +71,7 @@ async function loadWebinarList() {
 async function loadWebinar(id) {
   try {
     const response = await fetch(`${API_BASE}/webinar/${id}`);
+    if (!response.ok) throw new Error(`Webinar request failed: ${response.status}`);
     currentWebinar = await response.json();
     
     document.getElementById('webinarTitle').textContent = currentWebinar.title;
@@ -360,25 +359,6 @@ function toggleMute() {
   }
 }
 
-// Improved text chunking for better pronunciation
-function chunkText(text) {
-  // Split by sentences and respect natural pauses
-  const sentences = text.match(/[^.!?]+[.!?]+/g) || [text];
-  const chunks = [];
-  
-  for (const sentence of sentences) {
-    // If sentence is very long, split by commas or semicolons
-    if (sentence.length > 200) {
-      const parts = sentence.split(/[,;]+/);
-      chunks.push(...parts.map(p => p.trim()).filter(p => p.length > 0));
-    } else {
-      chunks.push(sentence.trim());
-    }
-  }
-  
-  return chunks.filter(chunk => chunk.length > 0);
-}
-
 // Helper function to handle slide transition when muted
 function handleMutedSlideTransition() {
   narrationComplete = true;
@@ -415,40 +395,21 @@ async function speakSlideNote(slideIndex) {
     return;
   }
   
-  const text = slide.speakerNote;
-  const chunks = chunkText(text);
-  
-  // Reset error count for new slide
-  speechErrorCount = 0;
-  
   // Show narration indicator
   const indicator = document.getElementById('narrationIndicator');
   indicator.classList.remove('hidden');
   indicator.classList.add('speaking');
   
-  // Use Piper TTS to speak chunks (quality defaults to 'medium')
   try {
-    await ttsService.speakChunks(
-      chunks,
-      'medium',  // Use medium quality by default
-      () => {
-        // On complete callback
-        completeNarration();
-      },
-      (error) => {
-        // On error callback
-        console.error('TTS error:', error);
-        speechErrorCount++;
-        
-        if (speechErrorCount >= 3) {
-          console.error('Too many TTS errors, stopping narration');
-          completeNarration();
-        }
-      }
-    );
+    const narration = ttsService.playSlide(currentWebinar.id, slideIndex);
+    if (currentWebinar.slides[slideIndex + 1]?.speakerNote) {
+      ttsService.prefetchSlide(currentWebinar.id, slideIndex + 1);
+    }
+    // If it was stopped, the next slide already controls the indicator
+    if (await narration) completeNarration();
   } catch (error) {
-    console.error('Error in speakSlideNote:', error);
-    completeNarration();
+    console.error('TTS error:', error);
+    if (slideIndex === currentSlideIndex) completeNarration();
   }
 }
 

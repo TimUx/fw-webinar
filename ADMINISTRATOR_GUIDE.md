@@ -34,7 +34,8 @@ cd fw-webminar
 2. **Umgebungsvariablen konfigurieren**
 ```bash
 cp .env.example .env
-# .env bearbeiten und JWT_SECRET ändern
+# .env bearbeiten und JWT_SECRET ändern, z. B. erzeugt mit: openssl rand -hex 32
+# Ohne eigenen Wert startet das Backend nicht
 # Optional: PUID und PGID anpassen (Standard: 1000)
 ```
 
@@ -135,15 +136,16 @@ Die TTS-Konfiguration kann in der `docker-compose.yml` angepasst werden:
 ```yaml
 tts:
   environment:
-    - TTS_MODEL=tts_models/de/thorsten/tacotron2-DDC  # TTS-Modell
-    - TTS_CACHE_DIR=/app/cache                        # Cache-Verzeichnis
+    - TTS_QUALITY=high           # Stimmqualität: high oder medium
+    - TTS_CACHE_DIR=/app/cache   # Cache-Verzeichnis
 ```
 
-**Performance-Hinweise:**
-- Erster Start: Der TTS-Service benötigt beim ersten Start etwas Zeit zum Laden des Modells
-- Erste Audio-Generierung: Die erste Generierung eines Textes kann 5-10 Sekunden dauern
-- Caching: Bereits generierte Audiodateien werden wiederverwendet und spielen sofort ab
-- GPU-Unterstützung: Falls verfügbar, wird automatisch CUDA für schnellere Generierung verwendet
+- Beim Speichern oder Importieren eines Webinars wird der Ton im Hintergrund in der eingestellten Qualität erzeugt und als MP3 gespeichert.
+- Wird eine Folie vorher abgespielt, liefert der Dienst zunächst die schneller erzeugte mittlere Qualität.
+- Nach dem Start werden fehlende Audiodateien aller aktiven Webinare nacheinander erzeugt. Das kann je nach Rechner einige Zeit dauern und lastet den TTS-Container so lange aus.
+- Die Stimmen sind im Image enthalten, der Dienst braucht keinen Internetzugang.
+
+**Aussprache anpassen:** Eine eigene JSON-Datei im Format von `tts-service/aussprache.json` in den Container einbinden und ihren Pfad mit `PRONUNCIATION_FILE` angeben. Sie ersetzt das mitgelieferte Wörterbuch. Danach den TTS-Service neu starten. Betroffene Folien werden beim nächsten Backend-Start oder Abspielen neu erzeugt.
 
 ---
 
@@ -303,6 +305,11 @@ Alle administrativen Aktionen werden in `data/audit.log` protokolliert:
 4. System konvertiert automatisch und erstellt Folien
 5. Bei fehlenden Tools (LibreOffice/pdftoppm): Fallback auf Textextraktion
 
+Beim Import gilt für PPTX-Dateien:
+- Reihenfolge und Titel werden aus PowerPoint übernommen, ausgeblendete Folien ausgelassen.
+- Die Notizen einer Folie werden zur Sprechernotiz. Ohne Notizen wird der sichtbare Text vorgelesen.
+- Alte `.ppt`-Dateien müssen vorher als `.pptx` gespeichert werden.
+
 #### Import-Modi im Detail
 
 **Inhalts-Modus** (Standard):
@@ -327,7 +334,7 @@ Alle administrativen Aktionen werden in `data/audit.log` protokolliert:
 - Schreiben Sie klare, vollständige deutsche Sätze
 - Verwenden Sie Punkte, Kommas und Semikolons für natürliche Pausen
 - Halten Sie Notizen übersichtlich (empfohlen: 2-4 Sätze pro Folie)
-- Geschwindigkeit: Beginnen Sie mit 1.0x für optimales Verständnis
+- Gängige Abkürzungen (z. B., ca., gem.) werden ausgeschrieben vorgelesen
 
 ---
 
@@ -562,7 +569,7 @@ Der TTS-Service läuft unabhängig und wird vom Backend über eine interne REST-
 
 ### Authentifizierung
 - `POST /api/auth/login` - Admin-Login
-- `POST /api/auth/setup` - Initiales Passwort setzen
+- `POST /api/auth/setup` - Initiales Passwort setzen (nur solange keines gesetzt ist)
 
 ### Admin (authentifiziert)
 - `GET/PUT /api/admin/settings` - Einstellungen
@@ -579,7 +586,8 @@ Der TTS-Service läuft unabhängig und wird vom Backend über eine interne REST-
 ### Öffentlich
 - `GET /api/webinar/settings` - Öffentliche Einstellungen
 - `GET /api/webinar/list` - Webinar-Liste
-- `GET /api/webinar/:id` - Webinar-Details
+- `GET /api/webinar/:id` - Webinar-Details (ohne Quizlösungen)
+- `GET /api/webinar/:id/audio/:slideIndex` - Sprachausgabe einer Folie (MP3)
 - `POST /api/webinar/:id/submit` - Quiz-Ergebnis einreichen
 
 ---

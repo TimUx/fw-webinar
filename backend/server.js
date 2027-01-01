@@ -9,7 +9,16 @@ const authRoutes = require('./routes/auth');
 const adminRoutes = require('./routes/admin');
 const webinarRoutes = require('./routes/webinar');
 const ttsRoutes = require('./routes/tts');
+const { pregenerateAllWebinars } = require('./services/narration');
+const { getJwtSecretProblem } = require('./utils/auth');
 const { logAudit } = require('./utils/logger');
+
+const jwtSecretProblem = getJwtSecretProblem();
+if (jwtSecretProblem) {
+  console.error(`❌ Start abgebrochen: ${jwtSecretProblem}`);
+  console.error('   Bitte einen zufälligen Wert setzen, z. B. erzeugt mit: openssl rand -hex 32');
+  process.exit(1);
+}
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -25,14 +34,21 @@ app.use(helmet({
 app.use(cors());
 
 // Rate limiting
-const limiter = rateLimit({
+// A whole group often takes part from the same Wi-Fi and therefore shares one IP address.
+const createLimiter = options => rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 100, // Limit each IP to 100 requests per windowMs
-  message: 'Zu viele Anfragen von dieser IP-Adresse. Bitte versuchen Sie es später erneut.',
+  message: { error: 'Zu viele Anfragen von dieser IP-Adresse. Bitte versuchen Sie es später erneut.' },
   // Disable strict trust proxy validation - we handle proxy trust via app.set('trust proxy', 1)
-  validate: { trustProxy: false }
+  validate: { trustProxy: false },
+  ...options
 });
-app.use('/api/', limiter);
+const AUDIO_PATH = /^\/webinar\/[^/]+\/audio\/\d+\/?$/;
+const isAudioRequest = req => AUDIO_PATH.test(req.path);
+
+// Only failed attempts count, so that regular logins are never locked out
+app.use('/api/auth', createLimiter({ max: 10, skipSuccessfulRequests: true }));
+app.use('/api/', createLimiter({ max: 3000, skip: req => !isAudioRequest(req) }));
+app.use('/api/', createLimiter({ max: 1000, skip: isAudioRequest }));
 
 // Body parsing middleware
 app.use(express.json({ limit: '10mb' }));
@@ -40,9 +56,11 @@ app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 
 // Static files
 app.use('/assets', express.static(path.join(__dirname, '../assets')));
-app.use('/slides', express.static(path.join(__dirname, '../slides')));
-app.use('/uploads', express.static(path.join(__dirname, '../uploads')));
-app.use('/node_modules', express.static(path.join(__dirname, '../node_modules')));
+// Only the images shown on slides are public, not the uploaded presentations
+app.use('/uploads', (req, res, next) => {
+  if (/\.(png|jpe?g|gif|svg|webp)$/i.test(req.path)) return next();
+  res.status(404).json({ error: 'Datei nicht gefunden' });
+}, express.static(process.env.UPLOADS_DIR || path.join(__dirname, '../uploads')));
 app.use(express.static(path.join(__dirname, '../public')));
 
 // API Routes
@@ -71,6 +89,7 @@ const server = app.listen(PORT, '0.0.0.0', () => {
   console.log(`🚀 Webinar Platform läuft auf Port ${PORT}`);
   console.log(`📁 Datenverzeichnis: ${process.env.DATA_DIR || './data'}`);
   logAudit('SYSTEM', 'localhost', 'Server gestartet');
+  pregenerateAllWebinars();
 });
 
 // Graceful shutdown handling

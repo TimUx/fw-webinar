@@ -7,8 +7,8 @@ import io
 import os
 import shutil
 import tempfile
+import time
 import unittest
-import wave
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -20,6 +20,7 @@ os.environ['TTS_CACHE_DIR'] = os.path.join(TEMP_DIR, 'cache')
 os.environ['MODELS_DIR'] = os.path.join(TEMP_DIR, 'models')
 
 import app as tts  # noqa: E402
+from speech_text import split_sentences  # noqa: E402
 
 SAMPLE_RATE = 22050
 
@@ -49,16 +50,18 @@ class SynthesizeTest(unittest.TestCase):
             self.addCleanup(patcher.stop)
         self.client = tts.app.test_client()
 
-    def post(self):
-        response = self.client.post('/synthesize', json={'text': 'Hallo', 'quality': 'medium'})
+    def post(self, **data):
+        response = self.client.post(
+            '/synthesize', json={'text': 'Hallo', 'quality': 'medium', **data})
         self.addCleanup(response.close)
         return response
 
     def assert_audio(self, response):
         self.assertEqual(response.status_code, 200, response.data)
-        with wave.open(io.BytesIO(response.data)) as wav:
-            self.assertEqual(wav.getframerate(), SAMPLE_RATE)
-            self.assertEqual(wav.getnframes(), 1000)
+        self.assertEqual(response.mimetype, 'audio/mpeg')
+        # MP3 frames start with 11 set bits
+        self.assertEqual(response.data[0], 0xFF)
+        self.assertEqual(response.data[1] & 0xE0, 0xE0)
 
     def test_returns_audio_and_caches_it(self):
         self.assert_audio(self.post())
@@ -72,8 +75,89 @@ class SynthesizeTest(unittest.TestCase):
         self.assert_audio(self.post())
 
     def test_empty_cache_file_is_regenerated(self):
-        Path(tts.get_cache_filename('Hallo', 'medium')).touch()
+        Path(tts.get_cache_filename(['Hallo.'], 'medium')).touch()
         self.assert_audio(self.post())
+
+    def test_speaks_every_sentence(self):
+        spoken = []
+        phonemize = self.voice.phonemize
+        self.voice.phonemize = lambda text: spoken.append(text) or phonemize(text)
+        self.assert_audio(self.post(text='Erster Satz. Zweiter Satz'))
+        self.assertEqual(spoken, ['Erster Satz.', 'Zweiter Satz.'])
+
+    def test_live_request_gets_medium_and_prepares_high(self):
+        self.assert_audio(self.post(quality='high', live=True))
+        tts.pregenerate_queue.join()
+        self.assertIsNotNone(tts.get_cached_audio(['Hallo.'], 'medium'))
+        self.assertIsNotNone(tts.get_cached_audio(['Hallo.'], 'high'))
+
+    def test_background_work_waits_for_listeners(self):
+        with tts.listener_waiting():
+            self.assertTrue(tts.enqueue_pregeneration(['Später.']))
+            time.sleep(0.2)
+            self.assertIsNone(tts.get_cached_audio(['Später.'], 'high'))
+        tts.pregenerate_queue.join()
+        self.assertIsNotNone(tts.get_cached_audio(['Später.'], 'high'))
+
+    def test_thread_count_respects_container_limit(self):
+        limit = Path(TEMP_DIR, 'cpu.max')
+        limit.write_text('100000 100000\n')
+        self.assertEqual(tts.get_thread_count(limit), 1)
+        limit.write_text('max 100000\n')
+        self.assertEqual(tts.get_thread_count(limit), os.cpu_count())
+
+    def test_pregenerates_each_text_once(self):
+        response = self.client.post('/pregenerate', json={'texts': ['Eins', 'Zwei', ' ']})
+        self.assertEqual((response.status_code, response.json), (202, {'eingereiht': 2}))
+        tts.pregenerate_queue.join()
+        self.assertIsNotNone(tts.get_cached_audio(['Eins.'], tts.TTS_QUALITY))
+        response = self.client.post('/pregenerate', json={'texts': ['Eins', 'Zwei']})
+        self.assertEqual(response.json, {'eingereiht': 0})
+
+    def test_rejects_invalid_requests(self):
+        for body in ({}, {'text': '  '}, {'text': 5}, []):
+            self.assertEqual(self.client.post('/synthesize', json=body).status_code, 400)
+        self.assertEqual(self.client.post('/pregenerate', json={'texts': 'x'}).status_code, 400)
+
+
+class SpeechTextTest(unittest.TestCase):
+    def assert_spoken(self, text, expected, dictionary=()):
+        self.assertEqual(split_sentences(text, dictionary), expected)
+
+    def test_abbreviations_do_not_split_sentences(self):
+        self.assert_spoken('Prüfen Sie z. B. den Druck gem. Vorschrift. Danach z.B. die Maske.', [
+            'Prüfen Sie zum Beispiel den Druck gemäß Vorschrift.',
+            'Danach zum Beispiel die Maske.'])
+
+    def test_abbreviation_at_the_end_of_a_sentence(self):
+        self.assert_spoken('Schläuche, Rohre usw. Danach weiter', [
+            'Schläuche, Rohre und so weiter.', 'Danach weiter.'])
+
+    def test_numbers_and_dates_stay_together(self):
+        self.assert_spoken('Am 3. Dezember sind es 1.5 bar. Ende.', [
+            'Am 3. Dezember sind es 1.5 bar.', 'Ende.'])
+
+    def test_minutes(self):
+        self.assert_spoken('Nach 5 min. Pause. Nach 10 min weiter, min. 2 Helfer.', [
+            'Nach 5 Minuten.', 'Pause.', 'Nach 10 Minuten weiter, mindestens 2 Helfer.'])
+
+    def test_text_without_punctuation_is_kept(self):
+        self.assert_spoken('Ein Satz. Der letzte ohne Punkt\n• Aufzählung', [
+            'Ein Satz.', 'Der letzte ohne Punkt.', 'Aufzählung.'])
+
+    def test_manual_line_breaks_inside_a_sentence(self):
+        self.assert_spoken('In 30 Minuten \nwerden wir fertig.\nEnde', [
+            'In 30 Minuten werden wir fertig.', 'Ende.'])
+
+    def test_long_sentences_lose_no_words(self):
+        text = ', '.join(['Wort'] * 300) + '.'
+        parts = split_sentences(text, ())
+        self.assertGreater(len(parts), 1)
+        self.assertEqual(' '.join(parts), text)
+
+    def test_shipped_dictionary(self):
+        self.assertEqual(split_sentences('Notruf 112, FwDV 7, 112 Liter'), [
+            'Notruf eins eins zwei, Feuerwehr-Dienstvorschrift 7, 112 Liter.'])
 
 
 class DownloadModelTest(unittest.TestCase):

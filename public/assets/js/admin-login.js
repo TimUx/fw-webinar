@@ -17,8 +17,9 @@ document.getElementById('loginForm').addEventListener('submit', async (e) => {
       body: JSON.stringify({ username, password })
     });
     
-    // If login fails with 401, try setup (for first-time use)
-    if (response.status === 401) {
+    // First-time use: no password exists yet, so the entered one becomes the admin password
+    const loginError = response.ok ? null : await response.clone().json().catch(() => null);
+    if (loginError?.setupRequired) {
       response = await fetch(`${API_BASE}/auth/setup`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },

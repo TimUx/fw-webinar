@@ -14,8 +14,12 @@ RUN mkdir -p /app/models /app/cache
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
+# The service usually runs without internet access, therefore the voices are part of the image
+RUN python -m piper_tts.download_voices --download-dir /opt/piper-models \
+    de_DE-thorsten-medium de_DE-thorsten-high
+
 # Copy application
-COPY app.py .
+COPY app.py speech_text.py aussprache.json ./
 
 # Expose port
 EXPOSE 5000

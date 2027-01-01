@@ -10,8 +10,10 @@ const { sendTestEmail } = require('../services/mail');
 const { generateSimpleSlides } = require('../services/pptx');
 const { analyzePresentation, progressTracker, SSE_POLL_INTERVAL } = require('../services/slideAnalyzer');
 const { authenticateUser, setAdminPassword } = require('../utils/auth');
+const { pregenerateWebinar } = require('../services/narration');
 
 const router = express.Router();
+const UPLOADS_DIR = process.env.UPLOADS_DIR || path.join(__dirname, '../../uploads');
 
 // Storage instances
 const settingsStorage = new Storage('settings.json');
@@ -69,7 +71,7 @@ const storage = multer.diskStorage({
   destination: (req, file, cb) => {
     const dir = file.fieldname === 'logo' 
       ? path.join(__dirname, '../../assets') 
-      : path.join(__dirname, '../../uploads');
+      : UPLOADS_DIR;
     
     // Ensure directory exists (async with callback pattern)
     fsSync.mkdir(dir, { recursive: true }, (err) => {
@@ -85,7 +87,7 @@ const storage = multer.diskStorage({
     const originalName = file.originalname;
     const dir = file.fieldname === 'logo' 
       ? path.join(__dirname, '../../assets') 
-      : path.join(__dirname, '../../uploads');
+      : UPLOADS_DIR;
     
     // Check if file exists and find a unique name if needed
     // Append (1), (2), etc. if a file with the same name exists
@@ -105,6 +107,7 @@ const storage = multer.diskStorage({
 
 const upload = multer({
   storage,
+  defParamCharset: 'utf8', // Browsers send file names with umlauts as UTF-8
   limits: { fileSize: 50 * 1024 * 1024 }, // 50MB limit
   fileFilter: (req, file, cb) => {
     if (file.fieldname === 'pptx') {
@@ -292,7 +295,7 @@ router.post('/smtp/test', async (req, res) => {
  */
 router.get('/pptx', async (req, res) => {
   try {
-    const uploadsDir = path.join(__dirname, '../../uploads');
+    const uploadsDir = UPLOADS_DIR;
     await fs.mkdir(uploadsDir, { recursive: true });
     
     const files = await fs.readdir(uploadsDir);
@@ -346,7 +349,7 @@ router.post('/pptx/upload', upload.single('pptx'), async (req, res) => {
 router.delete('/pptx/:filename', async (req, res) => {
   try {
     const { filename } = req.params;
-    const filepath = path.join(__dirname, '../../uploads', filename);
+    const filepath = path.join(UPLOADS_DIR, path.basename(filename));
     
     await fs.unlink(filepath);
     const fileType = filename.toLowerCase().endsWith('.pdf') ? 'PDF' : 'PPTX';
@@ -479,6 +482,7 @@ router.post('/webinars', async (req, res) => {
           
           // Generate slides presentation from analyzed data
           await generateSimpleSlides(webinar.id, analyzedSlides);
+          pregenerateWebinar({ slides: analyzedSlides });
           
           console.log(`Analysis completed for webinar ${webinar.id}: ${analyzedSlides.length} slides`);
         })
@@ -502,6 +506,7 @@ router.post('/webinars', async (req, res) => {
     } else if (slides && slides.length > 0) {
       // Generate slides if provided manually
       await generateSimpleSlides(webinar.id, slides);
+      pregenerateWebinar(webinar);
     }
     
     res.status(201).json(webinar);
@@ -563,6 +568,7 @@ router.put('/webinars/:id', async (req, res) => {
     // Regenerate slides if updated
     if (slides && slides.length > 0) {
       await generateSimpleSlides(id, slides);
+      pregenerateWebinar({ slides });
     }
     
     const webinar = data.webinars.find(w => w.id === id);
@@ -603,6 +609,7 @@ router.put('/webinars/:id/toggle-active', async (req, res) => {
     });
     
     const webinar = updatedData.webinars.find(w => w.id === id);
+    if (webinar.isActive) pregenerateWebinar(webinar);
     const statusText = webinar.isActive ? 'aktiviert' : 'deaktiviert';
     logAudit('WEBINAR_TOGGLE', req.user.username, `Webinar ${statusText}: ${webinar.title}`);
     
@@ -746,7 +753,7 @@ router.delete('/results/:id', async (req, res) => {
 const imageUpload = multer({
   storage: multer.diskStorage({
     destination: (req, file, cb) => {
-      const dir = path.join(__dirname, '../../uploads/slide-images');
+      const dir = path.join(UPLOADS_DIR, 'slide-images');
       // Ensure directory exists
       fsSync.mkdir(dir, { recursive: true }, (err) => {
         if (err) {

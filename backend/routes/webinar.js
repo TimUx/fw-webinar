@@ -4,11 +4,21 @@ const { sendResultEmail, sendAdminNotification } = require('../services/mail');
 const { logAudit } = require('../utils/logger');
 const { generateSlideHtml } = require('../renderer/slideRenderer');
 
+const { randomUUID } = require('crypto');
+const { fetchNarration } = require('../services/narration');
+
 const router = express.Router();
 
 const webinarsStorage = new Storage('webinars.json');
 const resultsStorage = new Storage('results.json');
 const settingsStorage = new Storage('settings.json');
+
+/**
+ * Deactivated webinars are treated as if they did not exist
+ */
+function findActiveWebinar(data, id) {
+  return data?.webinars?.find(w => w.id === id && w.isActive !== false);
+}
 
 /**
  * GET /api/webinar/settings
@@ -55,7 +65,7 @@ router.get('/:id', async (req, res) => {
   try {
     const { id } = req.params;
     const data = await webinarsStorage.read();
-    const webinar = data?.webinars?.find(w => w.id === id);
+    const webinar = findActiveWebinar(data, id);
     
     if (!webinar) {
       return res.status(404).json({ error: 'Webinar nicht gefunden' });
@@ -66,7 +76,8 @@ router.get('/:id', async (req, res) => {
       id: webinar.id,
       title: webinar.title,
       slides: webinar.slides || [],
-      questions: webinar.questions || []
+      // The solutions stay on the server, the answers are checked on submit
+      questions: (webinar.questions || []).map(({ question, answers }) => ({ question, answers }))
     });
   } catch (error) {
     res.status(500).json({ error: 'Fehler beim Laden des Webinars' });
@@ -81,7 +92,7 @@ router.get('/:id/slides-html', async (req, res) => {
   try {
     const { id } = req.params;
     const data = await webinarsStorage.read();
-    const webinar = data?.webinars?.find(w => w.id === id);
+    const webinar = findActiveWebinar(data, id);
     
     if (!webinar) {
       return res.status(404).json({ error: 'Webinar nicht gefunden' });
@@ -101,6 +112,32 @@ router.get('/:id/slides-html', async (req, res) => {
 });
 
 /**
+ * GET /api/webinar/:id/audio/:slideIndex
+ * Get the narration of one slide as MP3
+ */
+router.get('/:id/audio/:slideIndex', async (req, res) => {
+  try {
+    const { id, slideIndex } = req.params;
+    const data = await webinarsStorage.read();
+    const slide = findActiveWebinar(data, id)?.slides?.[Number(slideIndex)];
+
+    if (!slide) {
+      return res.status(404).json({ error: 'Folie nicht gefunden' });
+    }
+    if (!slide.speakerNote?.trim()) {
+      return res.status(204).end();
+    }
+
+    const audio = await fetchNarration(slide.speakerNote);
+    // The text of a slide can change, so browsers ask again (answered with 304 if unchanged)
+    res.set('Cache-Control', 'no-cache').type('audio/mpeg').send(audio);
+  } catch (error) {
+    console.error('Narration error:', error);
+    res.status(503).json({ error: 'Sprachausgabe nicht verfügbar' });
+  }
+});
+
+/**
  * POST /api/webinar/:id/submit
  * Submit learning control results
  */
@@ -109,7 +146,7 @@ router.post('/:id/submit', async (req, res) => {
     const { id } = req.params;
     const { name, email, answers, confirmed } = req.body;
     
-    if (!name || !email || !answers) {
+    if (!name || !email || !Array.isArray(answers)) {
       return res.status(400).json({ error: 'Name, E-Mail und Antworten erforderlich' });
     }
     
@@ -121,7 +158,7 @@ router.post('/:id/submit', async (req, res) => {
     
     // Get webinar
     const data = await webinarsStorage.read();
-    const webinar = data?.webinars?.find(w => w.id === id);
+    const webinar = findActiveWebinar(data, id);
     
     if (!webinar) {
       return res.status(404).json({ error: 'Webinar nicht gefunden' });
@@ -143,7 +180,7 @@ router.post('/:id/submit', async (req, res) => {
     
     // Create result object
     const result = {
-      id: Date.now().toString(),
+      id: randomUUID(),
       webinarId: webinar.id,
       webinarTitle: webinar.title,
       participantName: name,

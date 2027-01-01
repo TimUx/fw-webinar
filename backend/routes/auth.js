@@ -1,5 +1,5 @@
 const express = require('express');
-const { authenticateUser, generateToken, setAdminPassword } = require('../utils/auth');
+const { authenticateUser, generateToken, isSetupRequired, setAdminPassword } = require('../utils/auth');
 const { logAudit } = require('../utils/logger');
 
 const router = express.Router();
@@ -20,7 +20,10 @@ router.post('/login', async (req, res) => {
 
     if (!user) {
       logAudit('LOGIN_FAILED', req.ip, `Fehlgeschlagener Login-Versuch: ${username}`);
-      return res.status(401).json({ error: 'Ungültige Anmeldedaten' });
+      return res.status(401).json({
+        error: 'Ungültige Anmeldedaten',
+        setupRequired: await isSetupRequired()
+      });
     }
 
     const token = generateToken(user.username);
@@ -45,11 +48,15 @@ router.post('/setup', async (req, res) => {
       return res.status(400).json({ error: 'Passwort muss mindestens 8 Zeichen lang sein' });
     }
 
-    await setAdminPassword(password);
+    await setAdminPassword(password, { onlyIfUnset: true });
     logAudit('SETUP', req.ip, 'Admin-Passwort wurde eingerichtet');
 
     res.json({ message: 'Admin-Passwort erfolgreich eingerichtet' });
   } catch (error) {
+    if (error.code === 'ALREADY_SET') {
+      logAudit('SETUP_REJECTED', req.ip, 'Einrichtung abgelehnt: Admin-Passwort ist bereits gesetzt');
+      return res.status(403).json({ error: 'Das Admin-Passwort ist bereits eingerichtet' });
+    }
     console.error('Setup error:', error);
     res.status(500).json({ error: 'Setup-Fehler' });
   }

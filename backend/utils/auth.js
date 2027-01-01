@@ -2,8 +2,18 @@ const jwt = require('jsonwebtoken');
 const bcrypt = require('bcryptjs');
 const { Storage } = require('../utils/storage');
 
-const JWT_SECRET = process.env.JWT_SECRET || 'change-this-secret';
+const JWT_SECRET = process.env.JWT_SECRET;
 const usersStorage = new Storage('users.json');
+
+/**
+ * Describe what is wrong with the configured JWT secret, or null if it is usable.
+ * All example values shipped with this project start with "change-this".
+ */
+function getJwtSecretProblem(secret = JWT_SECRET) {
+  if (!secret || !secret.trim()) return 'JWT_SECRET ist nicht gesetzt.';
+  if (secret.trim().startsWith('change-this')) return 'JWT_SECRET enthält noch den Beispielwert.';
+  return null;
+}
 
 /**
  * Generate JWT token
@@ -43,7 +53,7 @@ async function comparePassword(password, hash) {
 async function authenticateUser(username, password) {
   const users = await usersStorage.read();
   
-  if (!users || !users.admin || users.admin.username !== username) {
+  if (!users || !users.admin?.passwordHash || users.admin.username !== username) {
     return null;
   }
 
@@ -57,12 +67,26 @@ async function authenticateUser(username, password) {
 }
 
 /**
- * Set admin password
+ * True as long as no admin password has been set
  */
-async function setAdminPassword(newPassword) {
+async function isSetupRequired() {
+  const users = await usersStorage.read();
+  return !users?.admin?.passwordHash;
+}
+
+/**
+ * Set admin password
+ * @param {Object} options
+ * @param {boolean} options.onlyIfUnset - Fail with code ALREADY_SET if a password exists
+ */
+async function setAdminPassword(newPassword, { onlyIfUnset = false } = {}) {
   const passwordHash = await hashPassword(newPassword);
   
   await usersStorage.update(users => {
+    // Checked inside the update, so that two parallel setups cannot both succeed
+    if (onlyIfUnset && users.admin?.passwordHash) {
+      throw Object.assign(new Error('Admin-Passwort ist bereits gesetzt'), { code: 'ALREADY_SET' });
+    }
     if (!users.admin) {
       users.admin = { username: 'admin' };
     }
@@ -73,6 +97,8 @@ async function setAdminPassword(newPassword) {
 }
 
 module.exports = {
+  getJwtSecretProblem,
+  isSetupRequired,
   generateToken,
   verifyToken,
   hashPassword,

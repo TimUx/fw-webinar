@@ -4,7 +4,9 @@ This document explains how the TTS service handles voice models and how to manua
 
 ## Automatic Model Download
 
-The TTS service will automatically attempt to download the required German voice models on first startup:
+Both voices (`de_DE-thorsten-medium` and `de_DE-thorsten-high`) are part of the container image in `/opt/piper-models`, so no internet access is needed at runtime. Models in `/app/models` take precedence.
+
+If a model is found in neither directory, e.g. when running outside the container, the service tries to download it on startup:
 - **de_DE-thorsten-medium** (required)
 - **de_DE-thorsten-high** (optional, for better quality)
 

@@ -12,7 +12,7 @@ services:
     environment:
       - NODE_ENV=production
       - PORT=3000
-      - JWT_SECRET=${JWT_SECRET:-change-this-to-a-secure-random-string}
+      - JWT_SECRET=${JWT_SECRET:?Bitte JWT_SECRET in der .env-Datei setzen}
       - DATA_DIR=/app/data
       - UPLOADS_DIR=/app/uploads
       - SLIDES_DIR=/app/slides
@@ -45,7 +45,7 @@ services:
       - PORT=5000
       - TTS_CACHE_DIR=/app/cache
       - MODELS_DIR=/app/models
-      - TTS_QUALITY=medium
+      - TTS_QUALITY=high
     volumes:
       - tts-cache:/app/cache
       - tts-models:/app/models
