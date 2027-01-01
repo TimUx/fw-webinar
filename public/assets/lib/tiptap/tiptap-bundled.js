@@ -36,7 +36,7 @@ var TipTapBundle = (() => {
     generateHTML: () => generateHTML
   });
 
-  // node_modules/@tiptap/core/dist/rolldown-runtime-D7D4PA-g.js
+  // node_modules/@tiptap/core/dist/rolldown-runtime-D8jQpDG7.js
   var __defProp2 = Object.defineProperty;
   var __exportAll = (all, no_symbols) => {
     let target = {};
@@ -13190,9 +13190,8 @@ var TipTapBundle = (() => {
   var createParagraphNear$1 = () => ({ state, dispatch }) => {
     return createParagraphNear(state, dispatch);
   };
-  var cut = (originRange, targetPos) => ({ editor, tr: tr2 }) => {
-    const { state } = editor;
-    const contentSlice = state.doc.slice(originRange.from, originRange.to);
+  var cut = (originRange, targetPos) => ({ tr: tr2 }) => {
+    const contentSlice = tr2.doc.slice(originRange.from, originRange.to);
     tr2.deleteRange(originRange.from, originRange.to);
     const newPos = tr2.mapping.map(targetPos);
     tr2.insert(newPos, contentSlice.content);
@@ -13408,12 +13407,12 @@ var TipTapBundle = (() => {
     } catch {
       return false;
     }
-    if (dispatch && position === null && !isTextSelection(editor.state.selection)) {
+    if (dispatch && position === null && !isTextSelection(tr2.selection)) {
       delayedFocus();
       return true;
     }
-    const selection = resolveFocusPosition(tr2.doc, position) || editor.state.selection;
-    const isSameSelection = editor.state.selection.eq(selection);
+    const selection = resolveFocusPosition(tr2.doc, position) || tr2.selection;
+    const isSameSelection = tr2.selection.eq(selection);
     if (dispatch) {
       if (!isSameSelection) tr2.setSelection(selection);
       if (isSameSelection && tr2.storedMarks) tr2.setStoredMarks(tr2.storedMarks);
@@ -13461,7 +13460,11 @@ var TipTapBundle = (() => {
     };
     const isTextContent = typeof content === "string";
     if (isJSONContent) try {
-      if (Array.isArray(content) && content.length > 0) return Fragment.fromArray(content.map((item) => schema.nodeFromJSON(item)));
+      if (Array.isArray(content) && content.length > 0) {
+        const nodes = content.map((item) => schema.nodeFromJSON(item));
+        if (options.errorOnInvalidContent) nodes.forEach((node2) => node2.check());
+        return Fragment.fromArray(nodes);
+      }
       const node = schema.nodeFromJSON(content);
       if (options.errorOnInvalidContent) node.check();
       return node;
@@ -14909,7 +14912,6 @@ var TipTapBundle = (() => {
     };
     const splitsAtStartOfItem = $from.parentOffset === 0 && $from.index(-1) === 0;
     const itemStart = $from.before(-1);
-    tr2.delete($from.pos, $to.pos);
     const trailingTypeAttributes = splitsAtStartOfItem ? grandParent.attrs : newTypeAttributes;
     const types = nextType ? [{
       type,
@@ -14921,12 +14923,17 @@ var TipTapBundle = (() => {
       type,
       attrs: trailingTypeAttributes
     }];
-    if (!canSplit(tr2.doc, $from.pos, 2)) return false;
+    const deletedTr = $from.pos === $to.pos ? null : new Transform(tr2.doc).delete($from.pos, $to.pos);
+    const splitDoc = deletedTr ? deletedTr.doc : tr2.doc;
+    const splitPos = deletedTr ? deletedTr.mapping.map($from.pos) : $from.pos;
+    if (!canSplit(splitDoc, splitPos, 2)) return false;
     if (dispatch) {
       const { selection, storedMarks } = state;
       const { splittableMarks } = editor.extensionManager;
       const marks = storedMarks || selection.$to.parentOffset && selection.$from.marks();
-      tr2.split($from.pos, 2, types).scrollIntoView();
+      const mapFrom = tr2.steps.length;
+      tr2.delete($from.pos, $to.pos);
+      tr2.split(tr2.mapping.slice(mapFrom).map($from.pos), 2, types).scrollIntoView();
       if (splitsAtStartOfItem) tr2.setNodeMarkup(itemStart, void 0, newTypeAttributes);
       if (!marks || !dispatch) return true;
       const filteredMarks = marks.filter((mark) => splittableMarks.includes(mark.type.name));
@@ -20953,7 +20960,7 @@ ${prefix}
     renderMarkdown: (node, h2) => {
       var _node$attrs$href, _node$attrs, _node$attrs$title, _node$attrs2;
       const href = (_node$attrs$href = (_node$attrs = node.attrs) === null || _node$attrs === void 0 ? void 0 : _node$attrs.href) !== null && _node$attrs$href !== void 0 ? _node$attrs$href : "";
-      const title = (_node$attrs$title = (_node$attrs2 = node.attrs) === null || _node$attrs2 === void 0 ? void 0 : _node$attrs2.title) !== null && _node$attrs$title !== void 0 ? _node$attrs$title : "";
+      const title = String((_node$attrs$title = (_node$attrs2 = node.attrs) === null || _node$attrs2 === void 0 ? void 0 : _node$attrs2.title) !== null && _node$attrs$title !== void 0 ? _node$attrs$title : "").replace(/["\\]/g, "\\$&");
       const text = h2.renderChildren(node);
       return title ? `[${text}](${href} "${title}")` : `[${text}](${href})`;
     },
@@ -21103,8 +21110,11 @@ ${prefix}
     },
     markdownOptions: { indentsContent: true },
     addCommands() {
-      return { toggleBulletList: () => ({ commands, chain }) => {
-        if (this.options.keepAttributes) return chain().toggleList(this.name, this.options.itemTypeName, this.options.keepMarks).updateAttributes(ListItemName$1, this.editor.getAttributes(TextStyleName$1)).run();
+      return { toggleBulletList: () => ({ commands, chain, state }) => {
+        if (this.options.keepAttributes) {
+          const attributes = getAttributes(state, TextStyleName$1);
+          return chain().toggleList(this.name, this.options.itemTypeName, this.options.keepMarks).updateAttributes(ListItemName$1, attributes).run();
+        }
         return commands.toggleList(this.name, this.options.itemTypeName, this.options.keepMarks);
       } };
     },
@@ -21825,6 +21835,10 @@ ${prefix}
           if (parsed.length > 0) content.push(...parsed);
         }
       });
+      if (content.length === 0) content.push({
+        type: "paragraph",
+        content: []
+      });
       return {
         type: "listItem",
         content
@@ -21992,8 +22006,11 @@ ${prefix}
     },
     markdownOptions: { indentsContent: true },
     addCommands() {
-      return { toggleOrderedList: () => ({ commands, chain }) => {
-        if (this.options.keepAttributes) return chain().toggleList(this.name, this.options.itemTypeName, this.options.keepMarks).updateAttributes(ListItemName, this.editor.getAttributes(TextStyleName)).run();
+      return { toggleOrderedList: () => ({ commands, chain, state }) => {
+        if (this.options.keepAttributes) {
+          const attributes = getAttributes(state, TextStyleName);
+          return chain().toggleList(this.name, this.options.itemTypeName, this.options.keepMarks).updateAttributes(ListItemName, attributes).run();
+        }
         return commands.toggleList(this.name, this.options.itemTypeName, this.options.keepMarks);
       } };
     },
@@ -23517,7 +23534,7 @@ ${prefix}
       var _node$attrs$src, _node$attrs, _node$attrs$alt, _node$attrs2, _node$attrs$title, _node$attrs3;
       const src = (_node$attrs$src = (_node$attrs = node.attrs) === null || _node$attrs === void 0 ? void 0 : _node$attrs.src) !== null && _node$attrs$src !== void 0 ? _node$attrs$src : "";
       const alt = (_node$attrs$alt = (_node$attrs2 = node.attrs) === null || _node$attrs2 === void 0 ? void 0 : _node$attrs2.alt) !== null && _node$attrs$alt !== void 0 ? _node$attrs$alt : "";
-      const title = (_node$attrs$title = (_node$attrs3 = node.attrs) === null || _node$attrs3 === void 0 ? void 0 : _node$attrs3.title) !== null && _node$attrs$title !== void 0 ? _node$attrs$title : "";
+      const title = String((_node$attrs$title = (_node$attrs3 = node.attrs) === null || _node$attrs3 === void 0 ? void 0 : _node$attrs3.title) !== null && _node$attrs$title !== void 0 ? _node$attrs$title : "").replace(/["\\]/g, "\\$&");
       return title ? `![${alt}](${src} "${title}")` : `![${alt}](${src})`;
     },
     addNodeView() {
@@ -25384,6 +25401,9 @@ ${prefix}
       }
     };
   }
+  function isValidWidth(width) {
+    return typeof width === "number" && Number.isFinite(width) && width > 0;
+  }
   function parseColgroupWidth(element) {
     var _table$querySelectorA;
     const row = element.parentElement;
@@ -25391,12 +25411,28 @@ ${prefix}
     if (!row || !table) return null;
     const cellIndex = Array.from(row.children).indexOf(element);
     const width = (_table$querySelectorA = table.querySelectorAll("colgroup > col")[cellIndex]) === null || _table$querySelectorA === void 0 ? void 0 : _table$querySelectorA.getAttribute("width");
-    return width ? [parseInt(width, 10)] : null;
+    const parsedWidth = parseInt(width !== null && width !== void 0 ? width : "", 10);
+    return isValidWidth(parsedWidth) ? [parsedWidth] : null;
   }
   function parseColwidth(element) {
     const colwidth = element.getAttribute("colwidth");
-    if (colwidth) return colwidth.split(",").map((width) => parseInt(width, 10));
+    if (colwidth) {
+      const widths = colwidth.split(",").map((width) => parseInt(width, 10));
+      return widths.every((width) => width === 0 || isValidWidth(width)) ? widths : null;
+    }
     return parseColgroupWidth(element);
+  }
+  function validateColwidth(value) {
+    if (value === null) return;
+    if (!Array.isArray(value)) throw new RangeError("Expected colwidth to be null or an array");
+    for (const width of value) if (width !== 0 && !isValidWidth(width)) throw new RangeError("Expected a finite non-negative number in colwidth");
+  }
+  function createColwidthAttribute() {
+    return {
+      default: null,
+      parseHTML: parseColwidth,
+      validate: validateColwidth
+    };
   }
   var COLLAPSIBLE_WHITESPACE = /[ \t\r\n\f]+/g;
   function isEmptyCellElement(element) {
@@ -25424,10 +25460,7 @@ ${prefix}
       return {
         colspan: { default: 1 },
         rowspan: { default: 1 },
-        colwidth: {
-          default: null,
-          parseHTML: parseColwidth
-        },
+        colwidth: createColwidthAttribute(),
         align: createAlignAttribute()
       };
     },
@@ -25461,10 +25494,7 @@ ${prefix}
       return {
         colspan: { default: 1 },
         rowspan: { default: 1 },
-        colwidth: {
-          default: null,
-          parseHTML: parseColwidth
-        },
+        colwidth: createColwidthAttribute(),
         align: createAlignAttribute()
       };
     },
@@ -25510,6 +25540,11 @@ ${prefix}
     if (width) return ["width", `${Math.max(width, minWidth)}px`];
     return ["min-width", `${minWidth}px`];
   }
+  function getColumnWidth(colwidth, cellOffset, column, overrideCol, overrideValue) {
+    const storedWidths = Array.isArray(colwidth) ? colwidth : null;
+    const width = overrideCol === column ? overrideValue : storedWidths === null || storedWidths === void 0 ? void 0 : storedWidths[cellOffset];
+    return isValidWidth(width) ? width : void 0;
+  }
   function updateColumns(node, colgroup, table, cellMinWidth, overrideCol, overrideValue) {
     let totalWidth = 0;
     let fixedWidth = true;
@@ -25518,7 +25553,7 @@ ${prefix}
     if (row !== null) for (let i2 = 0, col = 0; i2 < row.childCount; i2 += 1) {
       const { colspan, colwidth } = row.child(i2).attrs;
       for (let j = 0; j < colspan; j += 1, col += 1) {
-        const hasWidth = overrideCol === col ? overrideValue : colwidth && colwidth[j];
+        const hasWidth = getColumnWidth(colwidth, j, col, overrideCol, overrideValue);
         const cssWidth = hasWidth ? `${hasWidth}px` : "";
         totalWidth += hasWidth || cellMinWidth;
         if (!hasWidth) fixedWidth = false;
@@ -25592,7 +25627,7 @@ ${prefix}
     for (let i2 = 0, col = 0; i2 < row.childCount; i2 += 1) {
       const { colspan, colwidth } = row.child(i2).attrs;
       for (let j = 0; j < colspan; j += 1, col += 1) {
-        const hasWidth = overrideCol === col ? overrideValue : colwidth && colwidth[j];
+        const hasWidth = getColumnWidth(colwidth, j, col, overrideCol, overrideValue);
         totalWidth += hasWidth || cellMinWidth;
         if (!hasWidth) fixedWidth = false;
         const [property, value] = getColStyleDeclaration(cellMinWidth, hasWidth);
@@ -25845,7 +25880,8 @@ ${prefix}
       const userStyles = HTMLAttributes.style;
       function getTableStyle() {
         if (userStyles) return userStyles;
-        return tableWidth ? `width: ${tableWidth}` : `min-width: ${tableMinWidth}`;
+        if (isValidCSSStyleValue(tableWidth)) return `width: ${tableWidth}`;
+        return isValidCSSStyleValue(tableMinWidth) ? `min-width: ${tableMinWidth}` : "";
       }
       const table = [
         "table",
@@ -26107,9 +26143,10 @@ ${prefix}
         unsetTextAlign: () => ({ commands }) => {
           return this.options.types.map((type) => commands.resetAttributes(type, "textAlign")).some((response) => response);
         },
-        toggleTextAlign: (alignment) => ({ editor, commands }) => {
+        toggleTextAlign: (alignment) => ({ state, commands }) => {
           if (!this.options.alignments.includes(alignment)) return false;
-          if (editor.isActive({ textAlign: alignment })) return commands.unsetTextAlign();
+          state.tr;
+          if (isActive(state, null, { textAlign: alignment })) return commands.unsetTextAlign();
           return commands.setTextAlign(alignment);
         }
       };
