@@ -3,26 +3,56 @@
 Piper TTS Service for Webinar Platform
 Provides text-to-speech synthesis using Piper TTS (https://github.com/rhasspy/piper)
 """
+import io
+import math
 import os
 import hashlib
+import queue
 import tempfile
 import wave
 import threading
+from contextlib import contextmanager
 from pathlib import Path
+import lameenc
+import onnxruntime
 from flask import Flask, request, jsonify, send_file
 from piper_tts import PiperVoice
 from piper_tts.download_voices import download_voice
+
+from speech_text import split_sentences
 
 app = Flask(__name__)
 
 # Configuration
 CACHE_DIR = os.environ.get('TTS_CACHE_DIR', '/app/cache')
 MODELS_DIR = os.environ.get('MODELS_DIR', '/app/models')
-TTS_QUALITY = os.environ.get('TTS_QUALITY', 'medium')  # 'medium' or 'high'
+# Models that are part of the image, used if MODELS_DIR does not contain them
+BUNDLED_MODELS_DIR = os.environ.get('BUNDLED_MODELS_DIR', '/opt/piper-models')
+TTS_QUALITY = os.environ.get('TTS_QUALITY', 'high')  # 'medium' or 'high'
+LIVE_QUALITY = 'medium'  # Fast enough to create it while somebody is waiting
+SENTENCE_PAUSE = 0.35  # Seconds of silence between two sentences
+MP3_BITRATE = 64  # kbit/s, mono
+# Part of the cache key. Increase it if the same text has to sound different.
+AUDIO_VERSION = 1
+CACHE_SUFFIXES = ('.mp3', '.wav')  # Older versions stored WAV files
 
 # Voice cache
 voice_cache = {}
 voice_cache_lock = threading.Lock()
+
+# One synthesis per quality at a time. Otherwise a group that opens the same
+# slide together would create the same audio many times in parallel.
+synthesis_locks = {'medium': threading.Lock(), 'high': threading.Lock()}
+
+# Number of listeners that are waiting for audio right now
+live_requests = 0
+live_condition = threading.Condition()
+
+# Texts that are prepared in the background
+pregenerate_queue = queue.Queue()
+pregenerate_pending = set()
+pregenerate_lock = threading.Lock()
+pregenerate_worker = None
 
 # Model download status
 model_download_lock = threading.Lock()
@@ -35,6 +65,10 @@ os.makedirs(MODELS_DIR, exist_ok=True)
 def get_model_path(quality='medium'):
     """Get the model path for the specified quality"""
     model_name = f'de_DE-thorsten-{quality}.onnx'
+    for directory in (MODELS_DIR, BUNDLED_MODELS_DIR):
+        path = os.path.join(directory, model_name)
+        if os.path.exists(path) and os.path.exists(path + '.json'):
+            return path
     return os.path.join(MODELS_DIR, model_name)
 
 def download_model(quality='medium'):
@@ -111,6 +145,29 @@ def ensure_models_available():
             model_download_status['in_progress'] = False
             return False
 
+def get_thread_count(cpu_max_file='/sys/fs/cgroup/cpu.max'):
+    """
+    Number of CPUs the container may use. ONNX Runtime would start one thread per
+    CPU of the host, which is several times slower if the container is limited.
+    """
+    available = os.cpu_count() or 1
+    try:
+        quota, period = Path(cpu_max_file).read_text().split()
+        return min(available, max(1, math.ceil(int(quota) / int(period))))
+    except (OSError, ValueError):
+        return available  # No limit ("max") or no cgroup v2
+
+def load_voice(model_path):
+    """Load a Piper voice that does not use more threads than CPUs are available"""
+    voice = PiperVoice.load(model_path)
+    options = onnxruntime.SessionOptions()
+    options.intra_op_num_threads = get_thread_count()
+    options.inter_op_num_threads = 1
+    # PiperVoice.load has no parameter for the session options
+    voice.session = onnxruntime.InferenceSession(
+        str(model_path), sess_options=options, providers=['CPUExecutionProvider'])
+    return voice
+
 def get_voice(quality='medium'):
     """
     Get a loaded Piper voice model, using cache if available
@@ -125,7 +182,7 @@ def get_voice(quality='medium'):
         
         try:
             print(f"Loading voice model: {model_path}")
-            voice = PiperVoice.load(model_path)
+            voice = load_voice(model_path)
             voice_cache[quality] = voice
             return voice
         except Exception as e:
@@ -147,31 +204,131 @@ def check_piper_installation():
         print(f"Error checking Piper installation: {e}")
         return False
 
-def get_cache_filename(text, quality=TTS_QUALITY):
+def get_cache_filename(sentences, quality):
     """
-    Generate cache filename based on text and parameters
+    Generate cache filename based on the spoken sentences and the quality
     Note: MD5 is used for non-cryptographic purposes (cache key generation only)
     """
-    # Create hash of text and parameters for caching
-    cache_key = f"{text}_{quality}_piper"
+    cache_key = '\n'.join([str(AUDIO_VERSION), quality, *sentences])
     hash_obj = hashlib.md5(cache_key.encode('utf-8'))
-    return os.path.join(CACHE_DIR, f"{hash_obj.hexdigest()}.wav")
+    return os.path.join(CACHE_DIR, f"{hash_obj.hexdigest()}.mp3")
 
-def write_audio(voice, text, cache_file):
+def get_cached_audio(sentences, quality):
+    """Return the cache file if it exists and is not empty"""
+    cache_file = get_cache_filename(sentences, quality)
+    if os.path.exists(cache_file) and os.path.getsize(cache_file) > 0:
+        return cache_file
+    return None
+
+@contextmanager
+def listener_waiting():
+    """Background work pauses as long as a listener is waiting"""
+    global live_requests
+    with live_condition:
+        live_requests += 1
+    try:
+        yield
+    finally:
+        with live_condition:
+            live_requests -= 1
+            live_condition.notify_all()
+
+def let_listeners_go_first():
+    with live_condition:
+        live_condition.wait_for(lambda: live_requests == 0)
+
+def encode_mp3(voice, sentences, before_sentence=None):
+    """Synthesize the sentences one after another and return them as one MP3"""
+    sample_rate = voice.config.sample_rate
+    pause = b'\x00\x00' * int(sample_rate * SENTENCE_PAUSE)
+    parts = []
+    for sentence in sentences:
+        if before_sentence:
+            before_sentence()
+        buffer = io.BytesIO()
+        with wave.open(buffer, 'wb') as wav_file:
+            voice.synthesize_wav(sentence, wav_file)
+        buffer.seek(0)
+        with wave.open(buffer, 'rb') as wav_file:
+            parts.append(wav_file.readframes(wav_file.getnframes()))
+
+    encoder = lameenc.Encoder()
+    encoder.set_bit_rate(MP3_BITRATE)
+    encoder.set_in_sample_rate(sample_rate)
+    encoder.set_channels(1)
+    encoder.set_quality(2)
+    encoder.silence()
+    return bytes(encoder.encode(pause.join(parts)) + encoder.flush())
+
+def write_audio(voice, sentences, cache_file, before_sentence=None):
     """
-    Synthesize text into cache_file.
+    Synthesize sentences into cache_file.
     Writes to a temporary file first, so that a failed synthesis never leaves
     a broken file behind that would be served from the cache later.
     """
+    audio = encode_mp3(voice, sentences, before_sentence)
     fd, temp_file = tempfile.mkstemp(suffix='.tmp', dir=CACHE_DIR)
-    os.close(fd)
     try:
-        with wave.open(temp_file, 'wb') as wav_file:
-            voice.synthesize_wav(text, wav_file)
+        with os.fdopen(fd, 'wb') as file:
+            file.write(audio)
         os.replace(temp_file, cache_file)
     except BaseException:
         os.unlink(temp_file)
         raise
+
+def create_audio(sentences, quality, background=False):
+    """
+    Return the audio file for the sentences, create it if necessary.
+    Falls back to medium quality if the high quality model is not available.
+    """
+    with synthesis_locks[quality]:
+        # Another request may have created it while this one was waiting
+        cache_file = get_cached_audio(sentences, quality)
+        if cache_file:
+            return cache_file
+
+        voice = get_voice(quality)
+        if voice is not None:
+            cache_file = get_cache_filename(sentences, quality)
+            # Never pause while holding the lock that listeners need themselves
+            pause = let_listeners_go_first if background and quality != LIVE_QUALITY else None
+            write_audio(voice, sentences, cache_file, pause)
+            return cache_file
+
+    if quality == 'high':
+        print("High quality model not available, falling back to medium")
+        return create_audio(sentences, 'medium', background)
+    raise RuntimeError(f'Modell konnte nicht geladen werden: {quality}')
+
+def run_pregeneration():
+    """Create the queued audio files one after another"""
+    while True:
+        sentences = pregenerate_queue.get()
+        try:
+            if ensure_models_available():
+                create_audio(sentences, TTS_QUALITY, background=True)
+        except Exception as e:
+            print(f"Error preparing audio: {e}")
+        finally:
+            with pregenerate_lock:
+                pregenerate_pending.discard(sentences)
+            pregenerate_queue.task_done()
+
+def enqueue_pregeneration(sentences):
+    """Prepare the audio in the background. Returns False if there is nothing to do."""
+    global pregenerate_worker
+    sentences = tuple(sentences)
+    if not sentences or get_cached_audio(sentences, TTS_QUALITY):
+        return False
+    with pregenerate_lock:
+        if sentences in pregenerate_pending:
+            return False
+        pregenerate_pending.add(sentences)
+        pregenerate_queue.put(sentences)
+        if pregenerate_worker is None:
+            pregenerate_worker = threading.Thread(target=run_pregeneration, daemon=True)
+            pregenerate_worker.start()
+    return True
 
 @app.route('/health', methods=['GET'])
 def health():
@@ -190,30 +347,37 @@ def health():
 def synthesize():
     """
     Synthesize speech from text
-    
+
     Request JSON:
     {
         "text": "Text to synthesize",
-        "quality": "medium"  (optional: "medium" or "high", default from env)
+        "quality": "high",  (optional: "medium" or "high", default from env)
+        "live": true        (optional: somebody is waiting. If the audio is not
+                             prepared yet, answer with medium quality and
+                             prepare the requested quality in the background)
     }
-    
-    Returns: WAV audio file
+
+    Returns: MP3 audio file
     """
-    data = request.get_json()
-    
-    if not data or 'text' not in data:
+    data = request.get_json(silent=True)
+
+    if not isinstance(data, dict) or not isinstance(data.get('text'), str):
         return jsonify({'error': 'Erforderliches Feld fehlt: text'}), 400
-    
-    text = data['text'].strip()
+
+    sentences = split_sentences(data['text'])
     quality = data.get('quality', TTS_QUALITY)
-    
+
     # Validate quality parameter
-    if quality not in ['medium', 'high']:
+    if quality not in synthesis_locks:
         quality = 'medium'
-    
-    if not text:
+
+    if not sentences:
         return jsonify({'error': 'Text darf nicht leer sein'}), 400
-    
+
+    cache_file = get_cached_audio(sentences, quality)
+    if cache_file:
+        return send_file(cache_file, mimetype='audio/mpeg')
+
     # Ensure models are available before processing
     if not ensure_models_available():
         return jsonify({
@@ -221,55 +385,43 @@ def synthesize():
             'details': 'Modelle konnten nicht heruntergeladen werden. Bitte Internetverbindung prüfen oder manuell herunterladen.',
             'download_error': model_download_status.get('error')
         }), 503
-    
-    # Check if we have cached version
-    cache_file = get_cache_filename(text, quality)
-    
-    # Empty files are leftovers of failed syntheses in older versions
-    if os.path.exists(cache_file) and os.path.getsize(cache_file) > 0:
-        print(f"Serving cached audio for text: {text[:50]}... (quality: {quality})")
-        return send_file(cache_file, mimetype='audio/wav')
-    
+
     try:
-        print(f"Generating audio for text: {text[:50]}... (quality: {quality})")
-        
-        # Get the voice model
-        voice = get_voice(quality)
-        
-        if voice is None:
-            # Try fallback to medium if high quality is not available
-            if quality == 'high':
-                print(f"High quality model not available, falling back to medium")
-                quality = 'medium'
-                voice = get_voice(quality)
-                cache_file = get_cache_filename(text, quality)  # Update cache file for new quality
-            
-            if voice is None:
-                return jsonify({'error': f'Modell konnte nicht geladen werden: {quality}'}), 500
-        
-        # Generate speech using Piper Python API
-        write_audio(voice, text, cache_file)
-        
-        if not os.path.exists(cache_file):
-            return jsonify({'error': 'Audio-Datei wurde nicht generiert'}), 500
-        
-        print(f"Audio generated and cached: {cache_file}")
-        return send_file(cache_file, mimetype='audio/wav')
-        
+        if data.get('live') and quality != LIVE_QUALITY:
+            with listener_waiting():
+                enqueue_pregeneration(sentences)
+                return send_file(create_audio(sentences, LIVE_QUALITY), mimetype='audio/mpeg')
+        return send_file(create_audio(sentences, quality), mimetype='audio/mpeg')
     except Exception as e:
         print(f"Error generating speech: {e}")
         return jsonify({'error': f'Sprachsynthese fehlgeschlagen: {str(e)}'}), 500
+
+@app.route('/pregenerate', methods=['POST'])
+def pregenerate():
+    """
+    Prepare audio in the background
+
+    Request JSON: { "texts": ["Text of slide 1", "Text of slide 2"] }
+    """
+    data = request.get_json(silent=True)
+    texts = data.get('texts') if isinstance(data, dict) else None
+    if not isinstance(texts, list) or not all(isinstance(text, str) for text in texts):
+        return jsonify({'error': 'Erforderliches Feld fehlt: texts'}), 400
+
+    queued = sum(enqueue_pregeneration(split_sentences(text)) for text in texts)
+    return jsonify({'eingereiht': queued}), 202
 
 @app.route('/cache/stats', methods=['GET'])
 def cache_stats():
     """Get cache statistics"""
     try:
-        cache_files = [f for f in os.listdir(CACHE_DIR) if f.endswith('.wav')]
+        cache_files = [f for f in os.listdir(CACHE_DIR) if f.endswith(CACHE_SUFFIXES)]
         total_size = sum(os.path.getsize(os.path.join(CACHE_DIR, f)) for f in cache_files)
         
         return jsonify({
             'cache_verzeichnis': CACHE_DIR,
             'anzahl_dateien': len(cache_files),
+            'in_vorbereitung': len(pregenerate_pending),
             'groesse_bytes': total_size,
             'groesse_mb': round(total_size / (1024 * 1024), 2),
             'cache_aktiviert': True
@@ -281,7 +433,7 @@ def cache_stats():
 def clear_cache():
     """Clear all cached audio files"""
     try:
-        cache_files = [f for f in os.listdir(CACHE_DIR) if f.endswith('.wav')]
+        cache_files = [f for f in os.listdir(CACHE_DIR) if f.endswith(CACHE_SUFFIXES)]
         deleted_count = 0
         
         for filename in cache_files:

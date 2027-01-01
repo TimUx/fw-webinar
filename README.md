@@ -65,7 +65,7 @@ Die Webinar-Plattform verwendet **Piper TTS** für hochwertige, natürlich kling
 - Hochwertige deutsche Stimme (Thorsten-Modell)
 - Konsistente Qualität in allen Browsern
 - Audio-Caching für optimale Performance
-- Geschwindigkeitsregelung (0.5x - 1.5x)
+- Ton wird beim Speichern vorab in hoher Qualität erzeugt
 - Selbst gehostet und datenschutzfreundlich
 
 **Technische Details:**
@@ -109,7 +109,7 @@ cd fw-webminar
 2. **Umgebungsvariablen konfigurieren**
 ```bash
 cp .env.example .env
-# .env bearbeiten und JWT_SECRET ändern
+# .env bearbeiten und JWT_SECRET ändern (ohne eigenen Wert startet das Backend nicht)
 ```
 
 3. **Starten**
@@ -225,6 +225,13 @@ Pull Requests sind willkommen!
 Design basiert auf: https://github.com/TimUx/fw-fragenkatalog
 
 ## Changelog
+
+### Unveröffentlicht
+- **Sicherheit:** Einrichtung und Anmeldung im Admin-Bereich abgesichert. Öffentlich abrufbar ist nur noch, was Teilnehmer brauchen. Das Backend startet nicht ohne eigenes `JWT_SECRET`.
+- Gleichzeitige Quiz-Einsendungen gehen nicht mehr verloren
+- Eigene Anfragelimits für Anmeldung, Sprachausgabe und übrige API
+- PPTX-Import übernimmt Reihenfolge, Titel und Notizen und lässt ausgeblendete Folien aus, PDF-Text wird seitenweise zugeordnet
+- Sprachausgabe in hoher Qualität vorab erzeugt, mit Abkürzungen und Aussprache-Wörterbuch, Stimmen im Image enthalten
 
 ### Version 1.7.4 (2026)
 - TipTap-Pakete auf 3.35.2 aktualisiert, Browser-Bundle neu gebaut

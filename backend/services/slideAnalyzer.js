@@ -1,13 +1,11 @@
 const fs = require('fs').promises;
-const fsSync = require('fs');
 const path = require('path');
-const JSZip = require('jszip');
 const { PDFParse } = require('pdf-parse');
 const { spawnAsync } = require('../utils/process');
+const { convertPDFToImages } = require('../utils/pdf-images');
+const { readPptx } = require('./pptxReader');
 
 const UPLOADS_DIR = process.env.UPLOADS_DIR || path.join(__dirname, '../../uploads');
-const ASSETS_DIR = process.env.ASSETS_DIR || path.join(__dirname, '../../assets');
-const PDF_TEXT_PREVIEW_LENGTH = 500; // Maximum characters to show in PDF text preview
 const SSE_POLL_INTERVAL = 500; // Milliseconds between progress updates
 
 /**
@@ -86,9 +84,7 @@ function detectRepetitiveText(slides) {
   const textOccurrences = new Map();
   
   slides.forEach(slide => {
-    // Note: speakerNote contains the extracted raw text from the slide
-    // This is where analyzePPTX and analyzePDF store the text content
-    const text = slide.speakerNote || '';
+    const text = slide.text || '';
     
     // Split into lines and individual text segments
     const segments = text
@@ -110,8 +106,8 @@ function detectRepetitiveText(slides) {
     });
   });
 
-  // Find text that appears in a significant percentage of slides
-  const minOccurrences = Math.ceil(slides.length * REPETITIVE_CONTENT_CONFIG.minOccurrencePercentage);
+  // Find text that appears in a significant percentage of slides, but at least twice
+  const minOccurrences = Math.max(2, Math.ceil(slides.length * REPETITIVE_CONTENT_CONFIG.minOccurrencePercentage));
   const repetitiveTexts = new Set();
 
   textOccurrences.forEach((count, text) => {
@@ -122,7 +118,7 @@ function detectRepetitiveText(slides) {
       const matchesPattern = REPETITIVE_CONTENT_CONFIG.repetitivePatterns.some(
         pattern => pattern.test(text)
       );
-      if (matchesPattern && count >= Math.ceil(slides.length * REPETITIVE_CONTENT_CONFIG.minPatternOccurrencePercentage)) {
+      if (matchesPattern && count >= Math.max(2, Math.ceil(slides.length * REPETITIVE_CONTENT_CONFIG.minPatternOccurrencePercentage))) {
         // Lower threshold for known patterns
         repetitiveTexts.add(text);
       }
@@ -156,8 +152,8 @@ function detectRepetitiveImages(slides) {
     }
   });
 
-  // Find images that appear in a significant percentage of slides
-  const minOccurrences = Math.ceil(slides.length * REPETITIVE_CONTENT_CONFIG.minOccurrencePercentage);
+  // Find images that appear in a significant percentage of slides, but at least twice
+  const minOccurrences = Math.max(2, Math.ceil(slides.length * REPETITIVE_CONTENT_CONFIG.minOccurrencePercentage));
   const repetitiveImages = new Set();
 
   imageOccurrences.forEach((count, filename) => {
@@ -201,64 +197,46 @@ function removeRepetitiveImages(images, repetitiveImages) {
 }
 
 /**
- * Apply repetitive content filtering to all slides
- * This function:
- * 1. Detects text and images that appear repeatedly across slides
- * 2. Removes these repetitive elements from each slide
- * 3. Regenerates the slide content without repetitive elements
- * 
- * Note: The speakerNote field contains the raw extracted text and is the source
- * for both detection and filtering. After filtering, formatSlideContentAsJSON() is called
- * to regenerate the TipTap JSON content based on the filtered text and images.
- * In screenshot mode, the content is not regenerated to preserve the screenshot.
+ * Turn the analyzed pages into the slides that are stored.
+ * Headers, footers and logos that repeat on many pages are removed from the
+ * visible text. Speaker notes written by the author are never changed, without
+ * notes the visible text is read out.
+ * @param {Array} pages - { title, text, notes, images, content } per page.
+ *   content is only set if it must be kept as it is (screenshots).
+ * @param {boolean} options.wrappedLines - Lines end where the page ends, not where a sentence ends (PDF)
  */
-function filterRepetitiveContent(slides) {
-  if (slides.length < 2) {
-    return slides;
-  }
-
-  // Detect repetitive elements
-  const repetitiveTexts = detectRepetitiveText(slides);
-  const repetitiveImages = detectRepetitiveImages(slides);
+function buildSlides(pages, importMode, { wrappedLines = false } = {}) {
+  const repetitiveTexts = detectRepetitiveText(pages);
+  const repetitiveImages = detectRepetitiveImages(pages);
 
   console.log(`Detected ${repetitiveTexts.size} repetitive text elements`);
   console.log(`Detected ${repetitiveImages.size} repetitive images`);
 
-  // Filter each slide
-  return slides.map(slide => {
-    const filteredSlide = { ...slide };
+  return pages.map(page => {
+    const ownText = removeRepetitiveText(page.text, repetitiveTexts) || '';
+    const text = wrappedLines ? joinWrappedLines(ownText) : ownText;
+    const images = page.content ? page.images : removeRepetitiveImages(page.images, repetitiveImages);
+    // The title is shown above the content, so it is not repeated there
+    const visibleText = text.split('\n').filter((line, index) => index > 0 || line !== page.title).join('\n');
 
-    // Filter repetitive text from speaker notes
-    if (slide.speakerNote) {
-      filteredSlide.speakerNote = removeRepetitiveText(slide.speakerNote, repetitiveTexts);
-    }
-
-    // Filter repetitive images
-    if (slide.images && slide.images.length > 0) {
-      filteredSlide.images = removeRepetitiveImages(slide.images, repetitiveImages);
-    }
-
-    // Regenerate content based on filtered data
-    // In screenshot mode, don't regenerate content (keep the screenshot)
-    if (slide.importMode !== 'screenshot') {
-      const text = filteredSlide.speakerNote || '';
-      filteredSlide.content = formatSlideContentAsJSON(text, filteredSlide.images);
-    }
-
-    return filteredSlide;
+    return {
+      title: page.title,
+      content: page.content || formatSlideContentAsJSON(visibleText, images),
+      speakerNote: page.notes || text,
+      images,
+      importMode
+    };
   });
 }
 
 /**
- * Extract text content from PPTX slide XML
+ * Join lines that were only wrapped because the page is not wide enough.
+ * Otherwise the speech output would pause in the middle of a sentence.
  */
-function extractTextFromSlideXML(xml) {
-  const textMatches = xml.match(/<a:t>([^<]*)<\/a:t>/g) || [];
-  const texts = textMatches.map(match => {
-    const text = match.replace(/<a:t>|<\/a:t>/g, '');
-    return text;
-  });
-  return texts.join(' ').trim();
+function joinWrappedLines(text) {
+  return text
+    .replace(/(\p{Ll})-\n(?!(?:und|oder|bzw)\b)(?=\p{Ll})/gu, '$1')
+    .replace(/([^.!?:;\n])\n(?=\p{Ll})/gu, '$1 ');
 }
 
 /**
@@ -296,51 +274,6 @@ async function extractImagesFromPPTX(zip, webinarId) {
 }
 
 /**
- * Get image references from slide XML
- */
-function getImageRefsFromSlideXML(xml) {
-  const imageRefs = [];
-  const blipMatches = xml.match(/r:embed="([^"]+)"/g) || [];
-  
-  blipMatches.forEach(match => {
-    const refId = match.replace(/r:embed="|"/g, '');
-    imageRefs.push(refId);
-  });
-  
-  return imageRefs;
-}
-
-/**
- * Parse slide relationships to map image references
- */
-async function parseSlideRelationships(zip, slideIndex) {
-  const relsPath = `ppt/slides/_rels/slide${slideIndex}.xml.rels`;
-  
-  if (!zip.files[relsPath]) {
-    return {};
-  }
-  
-  const relsXml = await zip.files[relsPath].async('string');
-  const relationships = {};
-  
-  const relMatches = relsXml.match(/<Relationship[^>]*>/g) || [];
-  
-  relMatches.forEach(match => {
-    const idMatch = match.match(/Id="([^"]+)"/);
-    const targetMatch = match.match(/Target="([^"]+)"/);
-    
-    if (idMatch && targetMatch) {
-      const id = idMatch[1];
-      // Replace all occurrences of '../' to prevent path traversal
-      const target = targetMatch[1].replace(/\.\.\//g, 'ppt/');
-      relationships[id] = target;
-    }
-  });
-  
-  return relationships;
-}
-
-/**
  * Analyze PPTX file and extract slides with content and images
  * @param {string} filename - The PPTX filename
  * @param {string} webinarId - The webinar ID
@@ -348,122 +281,49 @@ async function parseSlideRelationships(zip, slideIndex) {
  * @param {string} importMode - 'content' (default) or 'screenshot'
  */
 async function analyzePPTX(filename, webinarId, onProgress, importMode = 'content') {
-  const filePath = path.join(UPLOADS_DIR, filename);
-  const data = await fs.readFile(filePath);
-  const zip = await JSZip.loadAsync(data);
-  
-  onProgress(10, 'PPTX-Datei geladen, analysiere Folien...');
-  
-  // Find all slide files first to determine count
-  const slideFiles = Object.keys(zip.files)
-    .filter(filename => /^ppt\/slides\/slide\d+\.xml$/.test(filename))
-    .sort((a, b) => {
-      const numA = parseInt(a.match(/slide(\d+)/)[1]);
-      const numB = parseInt(b.match(/slide(\d+)/)[1]);
-      return numA - numB;
-    });
-  
-  onProgress(20, `${slideFiles.length} Folien gefunden...`);
-  
-  // Screenshot mode: Convert entire slides to images
+  const { zip, slides: allSlides } = await readPptx(await fs.readFile(path.join(UPLOADS_DIR, filename)));
+
+  // Hidden slides are not shown in PowerPoint either
+  const slides = allSlides.filter(slide => !slide.hidden);
+  if (slides.length === 0) {
+    throw new Error('Die Präsentation enthält keine sichtbaren Folien.');
+  }
+  onProgress(20, `${slides.length} Folien gefunden...`);
+
+  const pages = slides.map((slide, index) => ({
+    title: slide.title || `Folie ${index + 1}`,
+    text: [slide.title, ...slide.body].filter(Boolean).join('\n'),
+    notes: slide.notes
+  }));
+
   if (importMode === 'screenshot') {
     onProgress(30, 'Erstelle Screenshots der Folien...');
-    
-    // Convert PPTX slides to images (throws specific errors if fails)
-    const slideImages = await extractPPTXSlideImages(filename, webinarId);
-    
-    onProgress(60, `${slideImages.length} Folien-Screenshots erstellt...`);
-    
-    // Extract text for TTS from each slide
-    const slides = [];
-    const progressPerSlide = 25 / slideFiles.length;
-    
-    for (let i = 0; i < slideFiles.length; i++) {
-      const slideFile = slideFiles[i];
-      const slideIndex = i + 1;
-      const slideXml = await zip.files[slideFile].async('string');
-      
-      // Extract text content for TTS
-      const text = extractTextFromSlideXML(slideXml);
-      
-      // Get corresponding screenshot
-      const slideImage = slideImages[i];
-      
-      if (slideImage) {
-        // Create slide with screenshot as content and text as speaker note
-        slides.push({
-          title: `Folie ${slideIndex}`,
-          content: formatSlideContentAsJSON('', [slideImage], true), // screenshot-only mode
-          speakerNote: text,
-          images: [slideImage],
-          importMode: 'screenshot'
-        });
-      }
-      
-      onProgress(60 + (progressPerSlide * (i + 1)), `Folie ${slideIndex}/${slideFiles.length} verarbeitet...`);
+    const screenshots = await extractPPTXSlideImages(filename, webinarId);
+
+    // LibreOffice leaves out hidden slides. Never guess which picture belongs to which text.
+    if (screenshots.length !== slides.length) {
+      throw new Error(`Die Folien konnten nicht zugeordnet werden (${screenshots.length} Bilder für ${slides.length} Folien).`);
     }
-    
-    onProgress(90, 'Entferne wiederkehrende Inhalte...');
-    const filteredSlides = filterRepetitiveContent(slides);
-    onProgress(95, 'Analyse abgeschlossen...');
-    
-    return filteredSlides;
-  }
-  
-  // Content mode (default): Extract text and images separately
-  // Extract all images first
-  const allImages = await extractImagesFromPPTX(zip, webinarId);
-  onProgress(40, `${allImages.length} Bilder extrahiert...`);
-  
-  const slides = [];
-  const progressPerSlide = 50 / slideFiles.length;
-  
-  for (let i = 0; i < slideFiles.length; i++) {
-    const slideFile = slideFiles[i];
-    const slideIndex = i + 1;
-    const slideXml = await zip.files[slideFile].async('string');
-    
-    // Extract text content
-    const text = extractTextFromSlideXML(slideXml);
-    
-    // Get image references for this slide
-    const imageRefs = getImageRefsFromSlideXML(slideXml);
-    const relationships = await parseSlideRelationships(zip, slideIndex);
-    
-    // Map image references to actual images
-    const slideImages = imageRefs
-      .map(refId => relationships[refId])
-      .filter(target => target)
-      .map(target => {
-        const targetFilename = path.basename(target);
-        return allImages.find(img => img.filename === targetFilename);
-      })
-      .filter(img => img);
-    
-    slides.push({
-      title: `Folie ${slideIndex}`,
-      content: formatSlideContentAsJSON(text, slideImages),
-      speakerNote: text,
-      images: slideImages,
-      importMode: 'content'
+    pages.forEach((page, index) => {
+      page.images = [screenshots[index]];
+      page.content = formatSlideContentAsJSON('', page.images, true);
     });
-    
-    onProgress(40 + (progressPerSlide * (i + 1)), `Folie ${slideIndex}/${slideFiles.length} verarbeitet...`);
+  } else {
+    onProgress(30, 'Extrahiere Bilder...');
+    const images = await extractImagesFromPPTX(zip, webinarId);
+    pages.forEach((page, index) => {
+      page.images = slides[index].imageFiles
+        .map(file => images.find(image => image.originalPath === file))
+        .filter(Boolean);
+    });
   }
-  
+
   onProgress(90, 'Entferne wiederkehrende Inhalte...');
-  
-  // Filter out repetitive content (headers, footers, logos, etc.)
-  const filteredSlides = filterRepetitiveContent(slides);
-  
+  const result = buildSlides(pages, importMode);
   onProgress(95, 'Analyse abgeschlossen...');
-  
-  return filteredSlides;
+  return result;
 }
 
-/**
- * Format slide content with text and images
- */
 /**
  * Format slide content as TipTap JSON instead of HTML
  * This ensures imported PPTX/PDF content uses the same storage format as manually created slides
@@ -534,25 +394,13 @@ async function extractPDFImages(filename, webinarId) {
   const pdfPath = path.join(UPLOADS_DIR, filename);
   const imageDir = path.join(UPLOADS_DIR, webinarId);
   
-  // Create directory for images
-  await fs.mkdir(imageDir, { recursive: true });
-  
   try {
-    // Use pdftoppm to convert PDF pages to PNG images
-    // Using spawn with separate arguments to prevent command injection
-    const outputPrefix = path.join(imageDir, 'page');
-    await spawnAsync('pdftoppm', [pdfPath, outputPrefix, '-png'], { timeout: 120000 });
-    
-    // Find generated images
-    const files = await fs.readdir(imageDir);
-    const imageFiles = files.filter(f => f.startsWith('page') && f.endsWith('.png')).sort();
-    
-    // Return image metadata
-    return imageFiles.map((filename, index) => ({
-      originalPath: `${imageDir}/${filename}`,
-      filename: filename,
+    const images = await convertPDFToImages(pdfPath, imageDir, 'page');
+    return images.map(({ path: originalPath, filename, pageNumber }) => ({
+      originalPath,
+      filename,
       publicPath: `/uploads/${webinarId}/${filename}`,
-      pageNumber: index + 1
+      pageNumber
     }));
   } catch (error) {
     console.error('PDF image extraction error:', error);
@@ -603,8 +451,7 @@ async function extractPPTXSlideImages(filename, webinarId) {
     return images.map((img) => ({
       originalPath: img.path,
       filename: img.filename,
-      publicPath: `/uploads/${webinarId}/${img.filename}`,
-      slideNumber: img.slideNumber
+      publicPath: `/uploads/${webinarId}/${img.filename}`
     }));
   } catch (error) {
     console.error('PPTX slide image extraction error:', error);
@@ -636,11 +483,13 @@ async function analyzePDF(filename, webinarId, onProgress, importMode = 'content
   
   // Parse PDF for text content using PDFParse v2 API
   const parser = new PDFParse({ data: dataBuffer });
-  const textResult = await parser.getText();
-  const pdfData = {
-    numpages: textResult.total,
-    text: textResult.text
-  };
+  let textPages;
+  try {
+    textPages = (await parser.getText()).pages;
+  } finally {
+    await parser.destroy();
+  }
+  const pdfData = { numpages: textPages.length };
   
   onProgress(30, `PDF analysiert: ${pdfData.numpages} Seiten gefunden...`);
   
@@ -654,14 +503,11 @@ async function analyzePDF(filename, webinarId, onProgress, importMode = 'content
   
   onProgress(60, `${pdfImages.length} Seiten als Bilder extrahiert...`);
   
-  // Split text by pages (approximation)
-  const textPages = splitTextIntoPages(pdfData.text, pdfData.numpages);
-  
-  const slides = [];
+  const pages = [];
   const progressPerPage = 30 / pdfData.numpages;
   
   for (let i = 0; i < pdfData.numpages; i++) {
-    const pageText = textPages[i] || '';
+    const pageText = removePageNumber(textPages[i].text, i + 1);
     const pageImage = pdfImages.find(img => img.pageNumber === i + 1);
     
     // Build content as TipTap JSON
@@ -700,55 +546,15 @@ async function analyzePDF(filename, webinarId, onProgress, importMode = 'content
         };
       }
     } else {
-      // Content mode (default): Image + text preview
-      if (pageImage) {
-        // Create TipTap JSON with image
-        content = {
-          type: 'doc',
-          content: [
-            {
-              type: 'image',
-              attrs: {
-                src: pageImage.publicPath,
-                alt: `Seite ${i + 1}`,
-                class: 'img-medium'
-              }
-            }
-          ]
-        };
-      } else {
-        // Fallback to text preview if image extraction failed
-        const textPreview = pageText.trim().substring(0, PDF_TEXT_PREVIEW_LENGTH);
-        content = {
-          type: 'doc',
-          content: [
-            {
-              type: 'paragraph',
-              content: [{ type: 'text', text: textPreview }]
-            }
-          ]
-        };
-        
-        if (pdfImages.length === 0) {
-          // Add note about missing images
-          content.content.push({
-            type: 'paragraph',
-            content: [{
-              type: 'text',
-              marks: [{ type: 'italic' }],
-              text: 'Hinweis: PDF-Bilder konnten nicht extrahiert werden. Bitte stellen Sie sicher, dass pdftoppm (poppler-utils) installiert ist.'
-            }]
-          });
-        }
-      }
+      // Content mode (default): image and text are formatted after repeated content is removed
+      content = null;
     }
     
-    slides.push({
+    pages.push({
       title: `Seite ${i + 1}`,
-      content: content,
-      speakerNote: pageText.trim(),
-      images: pageImage ? [pageImage] : [],
-      importMode: importMode
+      content,
+      text: pageText,
+      images: pageImage ? [pageImage] : []
     });
     
     onProgress(60 + (progressPerPage * (i + 1)), `Seite ${i + 1}/${pdfData.numpages} verarbeitet...`);
@@ -757,44 +563,22 @@ async function analyzePDF(filename, webinarId, onProgress, importMode = 'content
   onProgress(90, 'Entferne wiederkehrende Inhalte...');
   
   // Filter out repetitive content (headers, footers, page numbers, etc.)
-  const filteredSlides = filterRepetitiveContent(slides);
+  const slides = buildSlides(pages, importMode, { wrappedLines: true });
   
   onProgress(95, 'PDF-Analyse abgeschlossen...');
   
-  return filteredSlides;
+  return slides;
 }
 
 /**
- * Split PDF text into approximate pages
+ * Remove lines that only contain the number of this page, e.g. "3", "Seite 3" or "3 / 10"
  */
-function splitTextIntoPages(text, numPages) {
-  if (!text || numPages === 0) return [];
-  
-  const lines = text.split('\n');
-  const linesPerPage = Math.ceil(lines.length / numPages);
-  const pages = [];
-  
-  for (let i = 0; i < numPages; i++) {
-    const start = i * linesPerPage;
-    const end = start + linesPerPage;
-    pages.push(lines.slice(start, end).join('\n'));
-  }
-  
-  return pages;
-}
-
-/**
- * Escape HTML special characters
- */
-function escapeHtml(text) {
-  const map = {
-    '&': '&amp;',
-    '<': '&lt;',
-    '>': '&gt;',
-    '"': '&quot;',
-    "'": '&#039;'
-  };
-  return text.replace(/[&<>"']/g, m => map[m]);
+function removePageNumber(text, pageNumber) {
+  const pattern = new RegExp(`^(?:(?:seite|page|folie)\\s+)?0*${pageNumber}(?:\\s*(?:/|\\||von|of)\\s*\\d+)?$`, 'i');
+  return text.split(/\r?\n/)
+    .map(line => line.replace(/\s+/g, ' ').trim())
+    .filter(line => line && !pattern.test(line))
+    .join('\n');
 }
 
 /**
