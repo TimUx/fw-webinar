@@ -1,237 +1,86 @@
-# Webinar Platform - Self-Hosted E-Learning System
+# FW-Webinar
 
-Eine vollständig selbst gehostete, automatisierte Webinar- und E-Learning-Plattform mit Präsentationen, automatischer Sprachausgabe und Quiz-System.
+Selbst gehostete Plattform für Webinare und Unterweisungen: PowerPoint hochladen, Folien werden vorgelesen, am Ende steht eine Lernkontrolle mit Bescheinigung.
 
-## Features
+## Was die Plattform kann
 
-✨ **Vollständig selbst gehostet** - Keine externen Abhängigkeiten  
-🐳 **Docker-basiert** - Einfache Bereitstellung mit Docker Compose  
-🔒 **Sicher** - JWT-Authentifizierung, bcrypt-Passwort-Hashing, Rate Limiting  
-📊 **Admin-Panel** - Vollständige Verwaltung von Webinaren, PPTX/PDF, Quiz und Ergebnissen  
-🎯 **Quiz-System** - Multiple-Choice-Tests mit automatischer Bewertung  
-📧 **E-Mail-Benachrichtigungen** - Automatischer Versand von Ergebnissen  
-🗣️ **Sprachausgabe** - Hochwertige Text-to-Speech mit Piper TTS (Deutsche Thorsten Stimme)  
-🎨 **Modernes Design** - Basierend auf fw-fragenkatalog Design  
-📱 **Responsive** - Funktioniert auf Desktop, Tablet und Mobile  
-🌐 **Deutsch** - Vollständig auf Deutsch lokalisiert  
-📄 **PDF & PPTX Support** - Import von PDF- und PowerPoint-Präsentationen mit zwei Modi:
-  - Inhalts-Modus: Text und Bilder getrennt extrahieren
-  - Screenshot-Modus: Folien als Ganzes als Bild darstellen
-
-## Dokumentation
-
-- **[README.md](README.md)** - Diese Datei: Übersicht, Architektur und Quickstart
-- **[ADMINISTRATOR_GUIDE.md](ADMINISTRATOR_GUIDE.md)** - Installation, Konfiguration, Fehlerbehebung und Admin-Panel-Bedienung
-- **[USER_GUIDE.md](USER_GUIDE.md)** - Verwendung im Frontend und TipTap-Editor  
-
-## Architektur
-
-### Tech Stack
-
-- **Backend**: Node.js mit Express
-- **Frontend**: HTML, CSS, JavaScript (Vanilla)
-- **Präsentation**: Reveal.js
-- **WYSIWYG Editor**: TipTap (ProseMirror-based)
-- **Text-to-Speech**: Piper TTS (Python Flask Service mit deutscher Thorsten Stimme)
-- **Authentifizierung**: JWT + bcrypt
-- **E-Mail**: Nodemailer (SMTP)
-- **PPTX/PDF-Konvertierung**: LibreOffice + poppler-utils (für Screenshot-Modus)
-- **Speicher**: Dateibasiert (JSON)
-- **Container**: Docker & Docker Compose
-
-### Container-Architektur
-
-Die Plattform besteht aus zwei Hauptcontainern:
-
-1. **backend**: Node.js-Anwendung (Express)
-   - Haupt-Webserver
-   - API-Endpunkte
-   - Authentifizierung
-   - Datei-Verwaltung
-   - PPTX/PDF-Konvertierung mit LibreOffice
-
-2. **tts**: Python-basierter Piper TTS Service
-   - Sprachsynthese
-   - Audio-Caching
-   - REST-API
-
-Der TTS-Service läuft unabhängig und wird vom Backend über interne REST-APIs angesprochen.
-
-### Sprachausgabe mit Piper TTS
-
-Die Webinar-Plattform verwendet **Piper TTS** für hochwertige, natürlich klingende deutsche Sprachausgabe.
-
-**Funktionen:**
-- Hochwertige deutsche Stimme (Thorsten-Modell)
-- Konsistente Qualität in allen Browsern
-- Audio-Caching für optimale Performance
-- Ton wird beim Speichern vorab in hoher Qualität erzeugt
-- Selbst gehostet und datenschutzfreundlich
-
-**Technische Details:**
-- TTS-Engine: Piper TTS mit Thorsten-Modell
-- Service: Python Flask-Anwendung in separatem Container
-- Caching: MD5-basiertes Caching
-- API: REST-API für einfache Integration
-
-### Dokumentenkonvertierung mit LibreOffice
-
-Die Plattform verwendet **LibreOffice** für PPTX-Konvertierung im Screenshot-Modus.
-
-**Funktionen:**
-- Zuverlässiges PPTX-Rendering mit LibreOffice Impress
-- Konvertierung über PDF als Zwischenformat
-- Hochqualitative Bildausgabe (200 DPI, FullHD-optimiert)
-- Präzise Layout-Beibehaltung
-- Selbst gehostet und datenschutzfreundlich
-
-**Technische Details:**
-- Engine: LibreOffice Impress (headless)
-- Workflow: PPTX → PDF (LibreOffice) → PNG (pdftoppm)
-- Tools: soffice + pdftoppm (poppler-utils)
+- **Präsentation hineinziehen:** PPTX oder PDF. Jede Folie erscheint genau wie im Original, aus den Notizen wird der Sprechtext.
+- **Neue Fassung einspielen:** Bearbeitete Texte, Aufnahmen, Fragen und eigene Folien bleiben erhalten.
+- **Vorlesen lassen:** deutsche Stimme auf dem eigenen Server, mit Untertiteln und eigenem Aussprache-Wörterbuch. Eigene Aufnahmen sind auch möglich.
+- **Für Teilnehmer einfach:** Direktlink, Pause, Geschwindigkeit, Fortsetzen, Tastatur und Wischen, auch am Handy und im dunklen Modus.
+- **Lernkontrolle:** Bestehensgrenze je Webinar, Bescheinigung als PDF, Versand per E-Mail.
+- **Persönliche Einladungen:** Übersicht, wer schon bestanden hat.
+- **Entwurf und Veröffentlichung:** Änderungen werden automatisch gespeichert und erst nach „Veröffentlichen“ sichtbar.
+- **Datenschutz:** keine externen Dienste, keine Schriften oder Skripte von fremden Servern, einstellbare Löschfrist.
 
 ## Schnellstart
 
-### Voraussetzungen
+Nötig sind Docker mit Docker Compose und etwa 2 GB RAM.
 
-- Docker & Docker Compose installiert
-- Mindestens 1.5GB RAM (1GB für Backend/LibreOffice/TTS, 512MB für System)
-- Port 3000 verfügbar (oder anderer Port nach Wahl)
-
-### Installation
-
-1. **Repository klonen**
 ```bash
-git clone https://github.com/TimUx/fw-webminar.git
-cd fw-webminar
-```
-
-2. **Umgebungsvariablen konfigurieren**
-```bash
+git clone https://github.com/TimUx/fw-webinar.git
+cd fw-webinar
 cp .env.example .env
-# .env bearbeiten und JWT_SECRET ändern (ohne eigenen Wert startet das Backend nicht)
+# In .env einen eigenen Wert für JWT_SECRET setzen, z. B. aus: openssl rand -hex 32
+docker compose up -d --build
 ```
 
-3. **Starten**
-```bash
-docker-compose up -d
-```
+- Teilnehmer: http://localhost:3000
+- Verwaltung: http://localhost:3000/admin – beim ersten Aufruf wird das Passwort festgelegt
 
-4. **Zugriff**
-- Webinar-Frontend: http://localhost:3000
-- Admin-Panel: http://localhost:3000/admin/
+**Umstieg von 1.x:** siehe [Administrator-Handbuch](ADMINISTRATOR_GUIDE.md#umstieg-von-1x-auf-20).
 
-**Erstes Login:**
-- Benutzername: `admin`
-- Passwort: Beliebiges Passwort (wird beim ersten Login gesetzt)
+## Dokumentation
 
-**Hinweis**: Für Produktionsumgebungen siehe [ADMINISTRATOR_GUIDE.md](ADMINISTRATOR_GUIDE.md) für Reverse Proxy Konfiguration und erweiterte Einstellungen.
+- [ADMINISTRATOR_GUIDE.md](ADMINISTRATOR_GUIDE.md): Installation, Umstieg, Sicherung, Fehlerbehebung
+- [USER_GUIDE.md](USER_GUIDE.md): Webinare erstellen und ansehen
+- [tts-service/README.md](tts-service/README.md): Sprachdienst
 
-### Häufige Probleme
+## Aufbau
 
-**PPTX-Import funktioniert nicht:**
+| Teil | Technik |
+| --- | --- |
+| `backend/` | Node.js mit Express und TypeScript, ohne Build direkt ausgeführt |
+| `frontend/` | React mit Vite, Seiten für Teilnehmer (`index.html`) und Verwaltung (`admin.html`) |
+| `shared/` | Typen und Editor-Bausteine, die beide Seiten nutzen |
+| `tts-service/` | Python-Dienst mit Piper TTS (Stimme „Thorsten“) |
+| `data/` | SQLite-Datenbank `webinar.db` und `audit.log` |
+| `uploads/`, `assets/` | Folienbilder und Aufnahmen, Logos |
 
-Wenn Sie beim Import von PPTX-Dateien im Screenshot-Modus Fehler erhalten:
-
-1. **Verwenden Sie den Screenshot-Modus**: Beim Hochladen einer PPTX-Datei wählen Sie "Screenshot-Modus" für die beste Darstellung.
-
-2. **LibreOffice Fehler**: Falls LibreOffice nicht verfügbar ist, stellen Sie sicher, dass der Container korrekt gebaut wurde:
-   ```bash
-   docker-compose down
-   docker-compose build --no-cache backend
-   docker-compose up -d
-   ```
-
-3. **Konvertierungs-Timeout**: Bei sehr großen PPTX-Dateien kann die Konvertierung länger dauern. Das System wartet bis zu 120 Sekunden.
-
-4. **Weitere Details**: Siehe [ADMINISTRATOR_GUIDE.md - Fehlerbehebung](ADMINISTRATOR_GUIDE.md#fehlerbehebung)
-
-
-
-## Dateistruktur
-
-```
-fw-webminar/
-├── backend/              # Node.js Backend
-│   ├── routes/          # API-Routen
-│   ├── services/        # Business-Logik
-│   ├── middleware/      # Express-Middleware
-│   ├── utils/           # Hilfsfunktionen
-│   └── server.js        # Haupt-Server
-├── public/              # Frontend
-│   ├── admin/           # Admin-Panel
-│   ├── webinar/         # Öffentliche Webinar-Seite
-│   └── assets/          # CSS, JS, Bilder
-├── tts-service/         # Piper TTS Service (Python)
-├── data/                # JSON-Dateispeicher
-├── uploads/             # Hochgeladene PPTX/PDF und Bilder
-├── slides/              # Generierte Präsentationen (HTML)
-├── assets/              # Logos, Theme-Bilder
-├── docker-compose.yml   # Docker-Konfiguration
-└── README.md
-```
+PowerPoint-Dateien wandelt LibreOffice in PDF um, `pdftoppm` macht daraus die Folienbilder.
 
 ## Entwicklung
 
-### Lokale Entwicklung ohne Docker
+Nötig sind Node.js ab Version 24 und für den Import LibreOffice und poppler-utils.
 
-1. Dependencies installieren:
 ```bash
 npm install
+cp .env.example .env       # DATA_DIR, UPLOADS_DIR und ASSETS_DIR darin löschen
+npm run dev                # Backend auf Port 3000
+npm run dev:frontend       # Oberfläche auf Port 5173 (Verwaltung: /admin.html)
 ```
 
-2. Umgebungsvariablen setzen:
 ```bash
-cp .env.example .env
-```
-
-3. Development-Server starten:
-```bash
-npm run dev
-```
-
-4. Zugriff auf http://localhost:3000
-
-### Tests und TipTap-Build
-
-```bash
+npm run typecheck
 npm test
-npm run build:tiptap
-```
-
-### Logs anzeigen
-```bash
-docker-compose logs -f backend
-docker-compose logs -f tts
+npm run build
 ```
 
 ## Lizenz
 
-MIT License
-
-## Support
-
-Bei Fragen oder Problemen:
-- GitHub Issues: https://github.com/TimUx/fw-webminar/issues
-- [ADMINISTRATOR_GUIDE.md](ADMINISTRATOR_GUIDE.md) - Detaillierte Installations- und Konfigurationsanleitung
-- [USER_GUIDE.md](USER_GUIDE.md) - Benutzerhandbuch
-
-## Mitwirken
-
-Pull Requests sind willkommen!
-
-## Credits
-
-Design basiert auf: https://github.com/TimUx/fw-fragenkatalog
+MIT
 
 ## Changelog
 
-### Unveröffentlicht
-- **Sicherheit:** Einrichtung und Anmeldung im Admin-Bereich abgesichert. Öffentlich abrufbar ist nur noch, was Teilnehmer brauchen. Das Backend startet nicht ohne eigenes `JWT_SECRET`.
+### Version 2.0.0 (2027)
+- Neue Teilnehmeransicht mit Direktlinks, Pause, Untertiteln, Geschwindigkeit und Fortsetzen
+- Neue Verwaltung: Hineinziehen, automatisches Speichern, Entwurf und Veröffentlichung, echte Vorschau
+- Import in einem Schritt, neue Fassungen behalten eigene Texte
+- Eigene Aufnahmen und Aussprache-Wörterbuch in der Oberfläche
+- Persönliche Einladungen, PDF-Bescheinigung, Bestehensgrenze je Webinar, Löschfrist
+- TypeScript, React und SQLite, Daten aus 1.x werden automatisch übernommen
 - Gleichzeitige Quiz-Einsendungen gehen nicht mehr verloren
-- Eigene Anfragelimits für Anmeldung, Sprachausgabe und übrige API
-- PPTX-Import übernimmt Reihenfolge, Titel und Notizen und lässt ausgeblendete Folien aus, PDF-Text wird seitenweise zugeordnet
-- Sprachausgabe in hoher Qualität vorab erzeugt, mit Abkürzungen und Aussprache-Wörterbuch, Stimmen im Image enthalten
+- **Sicherheit:** Einrichtung und Anmeldung im Admin-Bereich abgesichert. Öffentlich abrufbar ist nur noch, was Teilnehmer brauchen. Das Backend startet nicht ohne eigenes `JWT_SECRET`.
 
 ### Version 1.7.4 (2026)
 - TipTap-Pakete auf 3.35.2 aktualisiert, Browser-Bundle neu gebaut

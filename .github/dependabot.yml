@@ -5,8 +5,7 @@ updates:
     schedule:
       interval: "daily"
     open-pull-requests-limit: 5
-    # TipTap packages depend on each other's exact version. The PR still needs
-    # the rebuilt browser bundle (npm run build:tiptap) before CI passes.
+    # TipTap packages depend on each other's exact version
     groups:
       tiptap:
         patterns:
@@ -15,7 +14,7 @@ updates:
       separator: "/"
 
   - package-ecosystem: "pip"
-    directory: "/"
+    directory: "/tts-service"
     schedule:
       interval: "daily"
     open-pull-requests-limit: 5
@@ -23,7 +22,9 @@ updates:
       separator: "/"
 
   - package-ecosystem: "docker"
-    directory: "/"
+    directories:
+      - "/"
+      - "/tts-service"
     schedule:
       interval: "daily"
     open-pull-requests-limit: 5

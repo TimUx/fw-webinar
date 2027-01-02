@@ -12,16 +12,15 @@ services:
     environment:
       - NODE_ENV=production
       - PORT=3000
+      - PUBLIC_URL=${PUBLIC_URL:-}
       - JWT_SECRET=${JWT_SECRET:?Bitte JWT_SECRET in der .env-Datei setzen}
       - DATA_DIR=/app/data
       - UPLOADS_DIR=/app/uploads
-      - SLIDES_DIR=/app/slides
       - ASSETS_DIR=/app/assets
       - TTS_SERVICE_URL=http://tts:5000
     volumes:
       - ./data:/app/data
       - ./uploads:/app/uploads
-      - ./slides:/app/slides
       - ./assets:/app/assets
     networks:
       - webinar-network

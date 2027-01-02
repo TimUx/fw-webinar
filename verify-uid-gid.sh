@@ -58,6 +58,5 @@ check_container() {
 
 # Check each container
 check_container "webinar-backend" "Backend"
-check_container "webinar-libreoffice" "LibreOffice"
 
 echo "Verification complete!"

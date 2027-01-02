@@ -1,4 +1,7 @@
 node_modules
+frontend/dist
+test
+tts-service
 npm-debug.log
 .env
 .git
@@ -6,7 +9,6 @@ npm-debug.log
 README.md
 data
 uploads
-slides
 assets
 .DS_Store
 *.md

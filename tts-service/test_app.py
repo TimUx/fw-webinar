@@ -20,7 +20,7 @@ os.environ['TTS_CACHE_DIR'] = os.path.join(TEMP_DIR, 'cache')
 os.environ['MODELS_DIR'] = os.path.join(TEMP_DIR, 'models')
 
 import app as tts  # noqa: E402
-from speech_text import split_sentences  # noqa: E402
+from speech_text import read_sentences, split_sentences  # noqa: E402
 
 SAMPLE_RATE = 22050
 
@@ -85,6 +85,23 @@ class SynthesizeTest(unittest.TestCase):
         self.assert_audio(self.post(text='Erster Satz. Zweiter Satz'))
         self.assertEqual(spoken, ['Erster Satz.', 'Zweiter Satz.'])
 
+    def test_returns_matching_subtitles(self):
+        text = 'Die PSA anlegen. Fertig'
+        audio_id = self.post(text=text).headers['X-Audio-Id']
+        response = self.client.post('/cues', json={'text': text, 'audioId': audio_id})
+        first, second = response.json['cues']
+        self.assertEqual((first['text'], second['text']), ('Die PSA anlegen.', 'Fertig'))
+        self.assertEqual(first['start'], 0)
+        self.assertGreater(second['start'], first['end'])
+        other = self.client.post('/cues', json={'text': 'Etwas anderes', 'audioId': audio_id})
+        self.assertEqual(other.json, {'cues': []})
+
+    def test_status_counts_prepared_texts(self):
+        self.client.post('/pregenerate', json={'texts': ['Eins']})
+        tts.pregenerate_queue.join()
+        response = self.client.post('/status', json={'texts': ['Eins', 'Zwei', '']})
+        self.assertEqual(response.json, {'total': 2, 'ready': 1})
+
     def test_live_request_gets_medium_and_prepares_high(self):
         self.assert_audio(self.post(quality='high', live=True))
         tts.pregenerate_queue.join()
@@ -121,8 +138,8 @@ class SynthesizeTest(unittest.TestCase):
 
 
 class SpeechTextTest(unittest.TestCase):
-    def assert_spoken(self, text, expected, dictionary=()):
-        self.assertEqual(split_sentences(text, dictionary), expected)
+    def assert_spoken(self, text, expected):
+        self.assertEqual(split_sentences(text), expected)
 
     def test_abbreviations_do_not_split_sentences(self):
         self.assert_spoken('Prüfen Sie z. B. den Druck gem. Vorschrift. Danach z.B. die Maske.', [
@@ -151,9 +168,19 @@ class SpeechTextTest(unittest.TestCase):
 
     def test_long_sentences_lose_no_words(self):
         text = ', '.join(['Wort'] * 300) + '.'
-        parts = split_sentences(text, ())
+        parts = split_sentences(text)
         self.assertGreater(len(parts), 1)
         self.assertEqual(' '.join(parts), text)
+
+    def test_returns_written_text_for_subtitles(self):
+        self.assertEqual(read_sentences('Prüfen Sie z. B. die PSA usw. Danach „Halt!“ Ende'), [
+            ('Prüfen Sie z. B. die PSA usw.', 'Prüfen Sie zum Beispiel die P S A und so weiter.'),
+            ('Danach „Halt!“', 'Danach „Halt!“'),
+            ('Ende', 'Ende.')])
+
+    def test_own_dictionary_extends_the_shipped_one(self):
+        self.assertEqual(split_sentences('Das TLF und der GW-L', {'GW-L': 'Gerätewagen Logistik', 'TLF': 'Tanker'}), [
+            'Das Tanker und der Gerätewagen Logistik.'])
 
     def test_shipped_dictionary(self):
         self.assertEqual(split_sentences('Notruf 112, FwDV 7, 112 Liter'), [

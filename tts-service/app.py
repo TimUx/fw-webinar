@@ -4,6 +4,7 @@ Piper TTS Service for Webinar Platform
 Provides text-to-speech synthesis using Piper TTS (https://github.com/rhasspy/piper)
 """
 import io
+import json
 import math
 import os
 import hashlib
@@ -19,7 +20,7 @@ from flask import Flask, request, jsonify, send_file
 from piper_tts import PiperVoice
 from piper_tts.download_voices import download_voice
 
-from speech_text import split_sentences
+from speech_text import DEFAULT_DICTIONARY, read_sentences, split_sentences
 
 app = Flask(__name__)
 
@@ -33,8 +34,8 @@ LIVE_QUALITY = 'medium'  # Fast enough to create it while somebody is waiting
 SENTENCE_PAUSE = 0.35  # Seconds of silence between two sentences
 MP3_BITRATE = 64  # kbit/s, mono
 # Part of the cache key. Increase it if the same text has to sound different.
-AUDIO_VERSION = 1
-CACHE_SUFFIXES = ('.mp3', '.wav')  # Older versions stored WAV files
+AUDIO_VERSION = 2
+CACHE_SUFFIXES = ('.mp3', '.json', '.wav')  # Older versions stored WAV files
 
 # Voice cache
 voice_cache = {}
@@ -77,15 +78,15 @@ def download_model(quality='medium'):
     Returns True if successful, False otherwise
     """
     model_name = f'de_DE-thorsten-{quality}'
-    
+
     try:
         print(f"Downloading {quality} quality model using piper_tts.download_voices...")
-        
+
         download_voice(model_name, Path(MODELS_DIR))
-        
+
         print(f"Successfully downloaded {model_name}")
         return True
-            
+
     except Exception as e:
         print(f"Error downloading {quality} model: {e}")
         import traceback
@@ -98,47 +99,47 @@ def ensure_models_available():
     Downloads them if they don't exist and haven't been downloaded yet.
     """
     global model_download_status
-    
+
     with model_download_lock:
         # Check if models already exist
         medium_model = get_model_path('medium')
         high_model = get_model_path('high')
-        
+
         medium_exists = os.path.exists(medium_model) and os.path.exists(medium_model + '.json')
         high_exists = os.path.exists(high_model) and os.path.exists(high_model + '.json')
-        
+
         if medium_exists and high_exists:
             model_download_status['completed'] = True
             return True
-        
+
         # Check if download already in progress or completed
         if model_download_status['in_progress'] or model_download_status['completed']:
             return model_download_status['completed']
-        
+
         # Mark download as in progress
         model_download_status['in_progress'] = True
-        
+
         try:
             # Try to download missing models
             success = True
-            
+
             if not medium_exists:
                 print("Medium quality model not found, attempting download...")
                 if not download_model('medium'):
                     success = False
                     model_download_status['error'] = "Failed to download medium quality model"
-            
+
             if not high_exists:
                 print("High quality model not found, attempting download...")
                 if not download_model('high'):
                     # High model is optional, just warn
                     print("Warning: Could not download high quality model, but continuing...")
-            
+
             model_download_status['completed'] = success
             model_download_status['in_progress'] = False
-            
+
             return success
-            
+
         except Exception as e:
             print(f"Error ensuring models available: {e}")
             model_download_status['error'] = str(e)
@@ -175,11 +176,11 @@ def get_voice(quality='medium'):
     with voice_cache_lock:
         if quality in voice_cache:
             return voice_cache[quality]
-        
+
         model_path = get_model_path(quality)
         if not os.path.exists(model_path):
             return None
-        
+
         try:
             print(f"Loading voice model: {model_path}")
             voice = load_voice(model_path)
@@ -195,10 +196,10 @@ def check_piper_installation():
         # Check if models exist or can be downloaded
         medium_model = get_model_path('medium')
         medium_config = medium_model + '.json'
-        
+
         # Check if medium model exists (minimum requirement)
         models_exist = os.path.exists(medium_model) and os.path.exists(medium_config)
-        
+
         return models_exist
     except Exception as e:
         print(f"Error checking Piper installation: {e}")
@@ -238,7 +239,10 @@ def let_listeners_go_first():
         live_condition.wait_for(lambda: live_requests == 0)
 
 def encode_mp3(voice, sentences, before_sentence=None):
-    """Synthesize the sentences one after another and return them as one MP3"""
+    """
+    Synthesize the sentences one after another.
+    Returns one MP3 and the start and end of each sentence in seconds.
+    """
     sample_rate = voice.config.sample_rate
     pause = b'\x00\x00' * int(sample_rate * SENTENCE_PAUSE)
     parts = []
@@ -258,7 +262,15 @@ def encode_mp3(voice, sentences, before_sentence=None):
     encoder.set_channels(1)
     encoder.set_quality(2)
     encoder.silence()
-    return bytes(encoder.encode(pause.join(parts)) + encoder.flush())
+    audio = bytes(encoder.encode(pause.join(parts)) + encoder.flush())
+
+    times = []
+    position = 0
+    for part in parts:
+        end = position + len(part)
+        times.append([round(position / 2 / sample_rate, 2), round(end / 2 / sample_rate, 2)])
+        position = end + len(pause)
+    return audio, times
 
 def write_audio(voice, sentences, cache_file, before_sentence=None):
     """
@@ -266,12 +278,20 @@ def write_audio(voice, sentences, cache_file, before_sentence=None):
     Writes to a temporary file first, so that a failed synthesis never leaves
     a broken file behind that would be served from the cache later.
     """
-    audio = encode_mp3(voice, sentences, before_sentence)
+    audio, times = encode_mp3(voice, sentences, before_sentence)
+    # The audio comes last: if it exists, its times exist as well
+    replace_file(times_filename(cache_file), json.dumps(times).encode())
+    replace_file(cache_file, audio)
+
+def times_filename(cache_file):
+    return os.path.splitext(cache_file)[0] + '.json'
+
+def replace_file(filename, content):
     fd, temp_file = tempfile.mkstemp(suffix='.tmp', dir=CACHE_DIR)
     try:
         with os.fdopen(fd, 'wb') as file:
-            file.write(audio)
-        os.replace(temp_file, cache_file)
+            file.write(content)
+        os.replace(temp_file, filename)
     except BaseException:
         os.unlink(temp_file)
         raise
@@ -343,6 +363,37 @@ def health():
         'stimme': 'thorsten'
     })
 
+class InvalidRequest(ValueError):
+    """The message is returned with status 400"""
+
+@app.errorhandler(InvalidRequest)
+def handle_invalid_request(error):
+    return jsonify({'error': str(error)}), 400
+
+def read_request(*fields):
+    """Return the given fields and the dictionary of a JSON request"""
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        raise InvalidRequest('JSON-Objekt erwartet')
+    for name, kind in fields:
+        if not isinstance(data.get(name), kind):
+            raise InvalidRequest(f'Erforderliches Feld fehlt: {name}')
+    dictionary = data.get('dictionary') or {}
+    if not isinstance(dictionary, dict) or not all(isinstance(s, str) for s in dictionary.values()):
+        raise InvalidRequest('Ungültiges Wörterbuch')
+    return data, dictionary
+
+def read_texts():
+    data, dictionary = read_request(('texts', list))
+    if not all(isinstance(text, str) for text in data['texts']):
+        raise InvalidRequest('Erforderliches Feld fehlt: texts')
+    return [split_sentences(text, dictionary) for text in data['texts']]
+
+def send_audio(cache_file):
+    response = send_file(cache_file, mimetype='audio/mpeg')
+    response.headers['X-Audio-Id'] = Path(cache_file).stem
+    return response
+
 @app.route('/synthesize', methods=['POST'])
 def synthesize():
     """
@@ -351,38 +402,31 @@ def synthesize():
     Request JSON:
     {
         "text": "Text to synthesize",
-        "quality": "high",  (optional: "medium" or "high", default from env)
-        "live": true        (optional: somebody is waiting. If the audio is not
-                             prepared yet, answer with medium quality and
-                             prepare the requested quality in the background)
+        "quality": "high",    (optional: "medium" or "high", default from env)
+        "live": true,         (optional: somebody is waiting. If the audio is not
+                               prepared yet, answer with medium quality and
+                               prepare the requested quality in the background)
+        "dictionary": {}      (optional: additional pronunciations)
     }
 
-    Returns: MP3 audio file
+    Returns: MP3 audio file, the header X-Audio-Id is needed for /cues
     """
-    data = request.get_json(silent=True)
-
-    if not isinstance(data, dict) or not isinstance(data.get('text'), str):
-        return jsonify({'error': 'Erforderliches Feld fehlt: text'}), 400
-
-    sentences = split_sentences(data['text'])
+    data, dictionary = read_request(('text', str))
+    sentences = split_sentences(data['text'], dictionary)
     quality = data.get('quality', TTS_QUALITY)
-
-    # Validate quality parameter
     if quality not in synthesis_locks:
         quality = 'medium'
-
     if not sentences:
-        return jsonify({'error': 'Text darf nicht leer sein'}), 400
+        raise InvalidRequest('Text darf nicht leer sein')
 
     cache_file = get_cached_audio(sentences, quality)
     if cache_file:
-        return send_file(cache_file, mimetype='audio/mpeg')
+        return send_audio(cache_file)
 
     # Ensure models are available before processing
     if not ensure_models_available():
         return jsonify({
             'error': 'TTS-Modelle nicht verfügbar',
-            'details': 'Modelle konnten nicht heruntergeladen werden. Bitte Internetverbindung prüfen oder manuell herunterladen.',
             'download_error': model_download_status.get('error')
         }), 503
 
@@ -390,26 +434,50 @@ def synthesize():
         if data.get('live') and quality != LIVE_QUALITY:
             with listener_waiting():
                 enqueue_pregeneration(sentences)
-                return send_file(create_audio(sentences, LIVE_QUALITY), mimetype='audio/mpeg')
-        return send_file(create_audio(sentences, quality), mimetype='audio/mpeg')
+                return send_audio(create_audio(sentences, LIVE_QUALITY))
+        return send_audio(create_audio(sentences, quality))
     except Exception as e:
         print(f"Error generating speech: {e}")
         return jsonify({'error': f'Sprachsynthese fehlgeschlagen: {str(e)}'}), 500
 
+@app.route('/cues', methods=['POST'])
+def cues():
+    """
+    Get the subtitles of an audio file
+
+    Request JSON: { "text": "...", "audioId": "value of X-Audio-Id", "dictionary": {} }
+    Returns: { "cues": [{ "text": "as written", "start": 0.0, "end": 1.5 }] }
+    """
+    data, dictionary = read_request(('text', str), ('audioId', str))
+    sentences = read_sentences(data['text'], dictionary)
+    spoken = [sentence for _, sentence in sentences]
+    # Only files that belong to this text
+    for quality in synthesis_locks:
+        cache_file = get_cache_filename(spoken, quality)
+        if Path(cache_file).stem == data['audioId'] and os.path.exists(times_filename(cache_file)):
+            times = json.loads(Path(times_filename(cache_file)).read_text())
+            return jsonify({'cues': [
+                {'text': written, 'start': start, 'end': end}
+                for (written, _), (start, end) in zip(sentences, times)
+            ]})
+    return jsonify({'cues': []})
+
 @app.route('/pregenerate', methods=['POST'])
 def pregenerate():
-    """
-    Prepare audio in the background
+    """Prepare audio in the background. Request JSON: { "texts": [...], "dictionary": {} }"""
+    return jsonify({'eingereiht': sum(enqueue_pregeneration(s) for s in read_texts())}), 202
 
-    Request JSON: { "texts": ["Text of slide 1", "Text of slide 2"] }
-    """
-    data = request.get_json(silent=True)
-    texts = data.get('texts') if isinstance(data, dict) else None
-    if not isinstance(texts, list) or not all(isinstance(text, str) for text in texts):
-        return jsonify({'error': 'Erforderliches Feld fehlt: texts'}), 400
+@app.route('/status', methods=['POST'])
+def status():
+    """Count how many texts are prepared. Request JSON: { "texts": [...], "dictionary": {} }"""
+    texts = [sentences for sentences in read_texts() if sentences]
+    ready = sum(get_cached_audio(sentences, TTS_QUALITY) is not None for sentences in texts)
+    return jsonify({'total': len(texts), 'ready': ready})
 
-    queued = sum(enqueue_pregeneration(split_sentences(text)) for text in texts)
-    return jsonify({'eingereiht': queued}), 202
+@app.route('/dictionary', methods=['GET'])
+def dictionary():
+    """Get the built-in pronunciations"""
+    return jsonify(DEFAULT_DICTIONARY)
 
 @app.route('/cache/stats', methods=['GET'])
 def cache_stats():
@@ -417,7 +485,7 @@ def cache_stats():
     try:
         cache_files = [f for f in os.listdir(CACHE_DIR) if f.endswith(CACHE_SUFFIXES)]
         total_size = sum(os.path.getsize(os.path.join(CACHE_DIR, f)) for f in cache_files)
-        
+
         return jsonify({
             'cache_verzeichnis': CACHE_DIR,
             'anzahl_dateien': len(cache_files),
@@ -435,14 +503,14 @@ def clear_cache():
     try:
         cache_files = [f for f in os.listdir(CACHE_DIR) if f.endswith(CACHE_SUFFIXES)]
         deleted_count = 0
-        
+
         for filename in cache_files:
             try:
                 os.remove(os.path.join(CACHE_DIR, filename))
                 deleted_count += 1
             except Exception as e:
                 print(f"Error deleting {filename}: {e}")
-        
+
         return jsonify({
             'status': 'erfolg',
             'geloeschte_dateien': deleted_count,
@@ -456,7 +524,7 @@ if __name__ == '__main__':
     print(f"Models directory: {MODELS_DIR}")
     print(f"Cache directory: {CACHE_DIR}")
     print(f"Default quality: {TTS_QUALITY}")
-    
+
     # Check if piper-tts is installed
     try:
         import piper_tts
@@ -470,7 +538,7 @@ if __name__ == '__main__':
         print("⚠ ERROR: piper-tts package is not installed!")
         print("  Please install with: pip install piper-tts")
         exit(1)
-    
+
     # Try to ensure models are available on startup
     print("\nChecking for Piper TTS models...")
     if ensure_models_available():
@@ -481,7 +549,7 @@ if __name__ == '__main__':
         print("  Or download models manually using:")
         print("  python3 -m piper_tts.download_voices --download-dir /app/models de_DE-thorsten-medium")
         print("\n  Service will attempt to download models on first request.")
-    
+
     # Start Flask server
     print("\nStarting Flask server...")
     port = int(os.environ.get('PORT', 5000))

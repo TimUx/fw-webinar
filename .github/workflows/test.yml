@@ -26,13 +26,17 @@ jobs:
       - name: Install dependencies
         run: npm ci --no-audit --no-fund
 
-      - name: Build TipTap bundle
-        run: npm run build:tiptap
+      # The import test converts a real PDF file
+      - name: Install poppler-utils
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends poppler-utils
 
-      - name: Check committed TipTap bundle
-        run: git diff --exit-code -- public/assets/lib/tiptap/tiptap-bundled.js public/assets/lib/tiptap/tiptap-bundled.js.map
+      - name: Check types
+        run: npm run typecheck
 
-      - name: Run backend smoke tests
+      - name: Build frontend
+        run: npm run build
+
+      - name: Run tests
         run: npm test
 
   tts:
