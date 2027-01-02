@@ -72,6 +72,9 @@ MIT
 
 ## Changelog
 
+### Version 2.0.1 (2027)
+- TTS-Service läuft auf Python 3.14 statt 3.10
+
 ### Version 2.0.0 (2027)
 - Neue Teilnehmeransicht mit Direktlinks, Pause, Untertiteln, Geschwindigkeit und Fortsetzen
 - Neue Verwaltung: Hineinziehen, automatisches Speichern, Entwurf und Veröffentlichung, echte Vorschau
